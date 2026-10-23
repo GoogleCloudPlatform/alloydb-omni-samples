@@ -28,7 +28,9 @@ func backupFlags(t *testing.T) {
 	origTrainEnd := *trainEndTimeMs
 	origEnd := *endTimeMs
 	origBucketSize := *bucketSizeMinutes
+	origValidationEnd := *validationEndTimeMs
 	t.Cleanup(func() {
+		*validationEndTimeMs = origValidationEnd
 		*configFile = origConfigFile
 		*outputDir = origOutputDir
 		*numLogs = origNumLogs
@@ -122,15 +124,65 @@ func TestValidateScenarioFlags(t *testing.T) {
 
 	tests := []struct {
 		name              string
-		scenario          string // "weighted", "bucket"
+		scenario          string // "weighted", "bucket", "connection"
 		configs           *genpb.QueryTemplateConfigs
 		numLogs           int
 		startTime         int64
 		trainEndTime      int64
+		validationEndTime int64
 		endTime           int64
 		bucketSizeMinutes int
 		wantErr           bool
 	}{
+		{
+			name:              "ConnectionSampling",
+			scenario:          "connection",
+			startTime:         1000,
+			trainEndTime:      1500,
+			validationEndTime: 1800,
+			endTime:           2000,
+			bucketSizeMinutes: 60,
+			wantErr:           false,
+		},
+		{
+			name:              "ConnectionSampling_MissingValidationEnd",
+			scenario:          "connection",
+			startTime:         1000,
+			trainEndTime:      1500,
+			endTime:           2000,
+			bucketSizeMinutes: 60,
+			wantErr:           true,
+		},
+		{
+			name:              "ConnectionSampling_ValidationEndEqualsTrainEnd",
+			scenario:          "connection",
+			startTime:         1000,
+			trainEndTime:      1500,
+			validationEndTime: 1500,
+			endTime:           2000,
+			bucketSizeMinutes: 60,
+			wantErr:           true,
+		},
+		{
+			name:              "ConnectionSampling_ValidationEndAtEnd",
+			scenario:          "connection",
+			startTime:         1000,
+			trainEndTime:      1500,
+			validationEndTime: 2000,
+			endTime:           2000,
+			bucketSizeMinutes: 60,
+			wantErr:           true,
+		},
+		{
+			name:              "ConnectionSampling_TrainEndAtEnd",
+			scenario:          "connection",
+			startTime:         1000,
+			trainEndTime:      2000,
+			validationEndTime: 2000,
+			endTime:           2000,
+			bucketSizeMinutes: 60,
+			wantErr:           true,
+		},
 		{
 			name:     "WeightedSampling",
 			scenario: "weighted",
@@ -207,6 +259,7 @@ func TestValidateScenarioFlags(t *testing.T) {
 			*numLogs = test.numLogs
 			*startTimeMs = test.startTime
 			*trainEndTimeMs = test.trainEndTime
+			*validationEndTimeMs = test.validationEndTime
 			*endTimeMs = test.endTime
 			*bucketSizeMinutes = test.bucketSizeMinutes
 
@@ -216,6 +269,8 @@ func TestValidateScenarioFlags(t *testing.T) {
 			} else {
 				if test.scenario == "bucket" {
 					configs = parseProto(t, "bucket_sampling {}", &genpb.QueryTemplateConfigs{})
+				} else if test.scenario == "connection" {
+					configs = parseProto(t, "connection_sampling {}", &genpb.QueryTemplateConfigs{})
 				} else if test.scenario == "weighted" {
 					configs = parseProto(t, "weighted_sampling {}", &genpb.QueryTemplateConfigs{})
 				}

@@ -26,11 +26,18 @@ var (
 	// Scenario 1 (weighted random sampling) flags.
 	numLogs = flag.Int("num_logs", 50000, "Total number of logs to generate.")
 
+	// Optional seed for reproducing generated output.
+	randomSeed = flag.Int64("seed", 0, "Optional random seed for reproducible generation; omit to choose a random seed.")
+
 	// Scenario 2 and 3 (bucket sampling) flags.
 	startTimeMs       = flag.Int64("start_time_ms", 0, "Start timestamp of the simulated logs (in milliseconds).")
 	trainEndTimeMs    = flag.Int64("train_end_time_ms", 0, "Training/test partition timestamp of the simulated logs (in milliseconds).")
 	endTimeMs         = flag.Int64("end_time_ms", 0, "End timestamp of the simulated logs (in milliseconds).")
 	bucketSizeMinutes = flag.Int("bucket_size_minutes", 60, "Size of each time bucket in minutes (X minutes).")
+
+	// Connection sampling flag. Events from train_end_time_ms up to this time form the validation
+	// split, and events from this time up to end_time_ms form the test split.
+	validationEndTimeMs = flag.Int64("validation_end_time_ms", 0, "Validation/test partition timestamp for connection sampling (in milliseconds). Required for connection_sampling.")
 )
 
 func main() {
@@ -59,10 +66,17 @@ func main() {
 		log.Printf("Configuration applied - Output Dir: %q, Start: %d, End: %d, Bucket Size: %d min", *outputDir, *startTimeMs, *endTimeMs, *bucketSizeMinutes)
 	} else if cSampling := configs.GetConnectionSampling(); cSampling != nil {
 		log.Printf("Successfully loaded and validated %d client profiles (Connection Sampling).", len(cSampling.GetClientProfiles()))
-		log.Printf("Configuration applied - Output Dir: %q, Start: %d, End: %d, Bucket Size: %d min", *outputDir, *startTimeMs, *endTimeMs, *bucketSizeMinutes)
+		log.Printf("Configuration applied - Output Dir: %q, Start: %d, Train End: %d, Validation End: %d, End: %d, Bucket Size: %d min", *outputDir, *startTimeMs, *trainEndTimeMs, *validationEndTimeMs, *endTimeMs, *bucketSizeMinutes)
 	}
 
-	if err := GenerateLogs(ctx, configs, *numLogs, rand.Int63(), *outputDir); err != nil {
+	seed := rand.Int63()
+	flag.Visit(func(f *flag.Flag) {
+		if f.Name == "seed" {
+			seed = *randomSeed
+		}
+	})
+	log.Printf("Using random seed: %d", seed)
+	if err := GenerateLogs(ctx, configs, *numLogs, seed, *outputDir); err != nil {
 		log.Fatalf("Failed to generate logs: %v", err)
 	}
 
@@ -101,6 +115,15 @@ func validateScenarioFlags(ctx context.Context, configs *genpb.QueryTemplateConf
 		if *trainEndTimeMs <= *startTimeMs || *trainEndTimeMs > *endTimeMs {
 			return fmt.Errorf("--train_end_time_ms must be between start_time_ms and end_time_ms, got %d", *trainEndTimeMs)
 		}
+		// Connection sampling also splits into training, validation and test, each non-empty.
+		if configs.GetConnectionSampling() != nil {
+			if *trainEndTimeMs >= *endTimeMs {
+				return fmt.Errorf("--train_end_time_ms must be before end_time_ms for connection_sampling, got %d", *trainEndTimeMs)
+			}
+			if *validationEndTimeMs <= *trainEndTimeMs || *validationEndTimeMs >= *endTimeMs {
+				return fmt.Errorf("--validation_end_time_ms must be after train_end_time_ms and before end_time_ms, got %d", *validationEndTimeMs)
+			}
+		}
 	} else {
 		// Scenario 1: Weighted sampling.
 		if *numLogs <= 0 {
@@ -110,7 +133,8 @@ func validateScenarioFlags(ctx context.Context, configs *genpb.QueryTemplateConf
 	return nil
 }
 
-// GenerateLogs samples and writes synthetic database audit logs to a single logs.binproto file.
+// GenerateLogs samples and writes synthetic logs to logs.binproto. Connection sampling also writes
+// its training, validation and test splits.
 func GenerateLogs(ctx context.Context, configs *genpb.QueryTemplateConfigs, numLogs int, seed int64, outputDir string) error {
 	if !filepath.IsAbs(outputDir) {
 		if workspaceDir := os.Getenv("BUILD_WORKSPACE_DIRECTORY"); workspaceDir != "" {
@@ -119,6 +143,11 @@ func GenerateLogs(ctx context.Context, configs *genpb.QueryTemplateConfigs, numL
 	}
 	if err := os.MkdirAll(outputDir, 0755); err != nil {
 		return err
+	}
+
+	// Connection sampling writes logs.binproto and its training, validation and test splits.
+	if connectionCfg := configs.GetConnectionSampling(); connectionCfg != nil {
+		return generateConnectionDataset(connectionCfg, rand.New(rand.NewSource(seed)), outputDir)
 	}
 
 	file, err := os.Create(filepath.Join(outputDir, "logs.binproto"))
@@ -137,21 +166,44 @@ func GenerateLogs(ctx context.Context, configs *genpb.QueryTemplateConfigs, numL
 		return GenerateLogsBucketByBucket(configs, rng, w)
 	}
 
-	// Connection sampling.
-	if connectionCfg := configs.GetConnectionSampling(); connectionCfg != nil {
-		return GenerateConnectionLogs(
-			connectionCfg,
-			time.UnixMilli(*startTimeMs),
-			time.UnixMilli(*trainEndTimeMs),
-			time.UnixMilli(*endTimeMs),
-			time.Duration(*bucketSizeMinutes)*time.Minute,
-			rng,
-			w,
-		)
-	}
-
 	// Scenario 1: Weighted random sampling.
 	return GenerateLogsWeighted(configs, numLogs, rng, w)
+}
+
+// generateConnectionDataset writes every connection event to logs.binproto, then splits it by time into
+// train.binproto, validation.binproto and test.binproto using the time range flags.
+func generateConnectionDataset(connectionCfg *genpb.ConnectionSamplingConfig, rng *rand.Rand, outputDir string) error {
+	logsPath := filepath.Join(outputDir, "logs.binproto")
+	logsFile, err := os.Create(logsPath)
+	if err != nil {
+		return fmt.Errorf("failed to create output file: %w", err)
+	}
+	logsWriter := bufio.NewWriter(logsFile)
+	generateErr := GenerateConnectionEvents(
+		connectionCfg,
+		time.UnixMilli(*startTimeMs),
+		time.UnixMilli(*trainEndTimeMs),
+		time.UnixMilli(*endTimeMs),
+		time.Duration(*bucketSizeMinutes)*time.Minute,
+		rng,
+		logsWriter,
+	)
+	if generateErr == nil {
+		generateErr = logsWriter.Flush()
+	}
+	if closeErr := logsFile.Close(); generateErr == nil {
+		generateErr = closeErr
+	}
+	if generateErr != nil {
+		return generateErr
+	}
+
+	counts, err := splitConnectionEventsFile(logsPath, outputDir, *trainEndTimeMs, *validationEndTimeMs)
+	if err != nil {
+		return fmt.Errorf("failed to split connection events: %w", err)
+	}
+	log.Printf("Split connection events - Training: %d, Validation: %d, Test: %d", counts.trainingEvents, counts.validationEvents, counts.testEvents)
+	return nil
 }
 
 // GenerateLogsWeighted generates weighted random sampling audit logs.

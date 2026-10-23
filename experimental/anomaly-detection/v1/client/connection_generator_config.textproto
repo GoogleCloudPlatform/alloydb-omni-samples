@@ -1,5 +1,21 @@
 # proto-file: experimental/anomaly-detection/v1/generator/proto/query_template_config.proto
 # proto-message: QueryTemplateConfigs
+#
+# Run length, split sizes and seed are set on the command line. Example: 14 weeks
+# from Monday 2026-01-05 00:00 UTC, split into 10 weeks training, 2 weeks
+# validation and 2 weeks test, reproducible with seed 42:
+#
+#   go run ./v1/generator/src \
+#     --config_file=v1/client/connection_generator_config.textproto \
+#     --output_dir=output/connections \
+#     --seed=42 \
+#     --start_time_ms=1767571200000 \
+#     --train_end_time_ms=1773619200000 \
+#     --validation_end_time_ms=1774828800000 \
+#     --end_time_ms=1776038400000
+#
+# Output: logs.binproto (all events) plus train.binproto, validation.binproto
+# and test.binproto, split by time in that order.
 
 connection_sampling {
   source {
@@ -26,44 +42,96 @@ connection_sampling {
     active_window: ACTIVE_WINDOW_ALL
   }
 
-  # Normal: application servers, busiest during business hours.
+  # Normal: engineers connecting directly with psql or a SQL client, each
+  # from their own known addresses. Busiest during business hours (UTC).
   client_profiles {
-    profile_name: "billing-api"
-    client_address_pool {
-      addresses: "10.0.0.12"
-      addresses: "10.0.0.13"
-    }
-    db_user: "billing_app"
+    profile_name: "engineers"
     db_name: "billing"
-    application_name: "billing-api"
+    application_name: "psql"
     auth_method: "scram-sha-256"
+    users {
+      db_user: "alice"
+      client_address_pool {
+        addresses: "10.20.0.11"
+      }
+      weight: 3.0
+    }
+    users {
+      db_user: "bob"
+      client_address_pool {
+        addresses: "10.20.0.12"
+        addresses: "10.20.4.7"
+      }
+      weight: 2.0
+    }
+    users {
+      db_user: "carol"
+      db_name: "reports"
+      client_address_pool {
+        addresses: "10.20.0.13"
+      }
+    }
+    users {
+      db_user: "dave"
+      client_address_pool {
+        cidr_ranges: "10.30.1.0/28"
+      }
+    }
     outcome_weights {
       outcome: CONNECTION_OUTCOME_AUTHORIZED
-      weight: 0.99
+      weight: 0.98
     }
     outcome_weights {
       outcome: CONNECTION_OUTCOME_AUTH_FAILED
-      weight: 0.01
+      weight: 0.02
     }
     bucket_traffic {
-      queries_per_bucket_mean: 40.0
-      queries_variation_std_dev: 8.0
-      weekend_traffic_multiplier: 0.3
+      queries_per_bucket_mean: 4.0
+      queries_variation_std_dev: 1.0
+      weekend_traffic_multiplier: 0.1
       peak_windows {
         window_name: "business_hours"
-        hour_start: 9
-        hour_end: 17
-        multiplier: 3.0
+        hour_start: 13
+        hour_end: 22
+        multiplier: 5.0
       }
     }
     active_window: ACTIVE_WINDOW_ALL
   }
 
-  # Attacker: internet scanner probing about every 10 minutes from a rotating range.
+  # Normal: on-call DBA, a few logins a day from the VPN range at any hour.
+  client_profiles {
+    profile_name: "on-call-dba"
+    client_address_pool {
+      cidr_ranges: "10.40.0.0/24"
+    }
+    db_user: "dba_oncall"
+    db_name: "postgres"
+    application_name: "psql"
+    auth_method: "scram-sha-256"
+    burst {
+      bursts_per_day: 3.0
+      connections_per_burst_mean: 2.0
+      connections_per_burst_std_dev: 1.0
+      burst_duration {
+        seconds: 1800
+      }
+    }
+    active_window: ACTIVE_WINDOW_ALL
+  }
+
+  # Attacker: internet scanner probing about every 10 minutes from a rotating range,
+  # trying default usernames when it gets as far as logging in.
   client_profiles {
     profile_name: "internet-scanner"
     client_address_pool {
       cidr_ranges: "203.0.113.0/24"
+    }
+    users {
+      db_user: "postgres"
+    }
+    users {
+      db_user: "admin"
     }
     outcome_weights {
       outcome: CONNECTION_OUTCOME_DROPPED_BEFORE_AUTH
@@ -112,5 +180,114 @@ connection_sampling {
     }
     active_window: ACTIVE_WINDOW_TEST_ONLY
     attacker_profile: ATTACKER_PROFILE_BURST_ATTACKER
+  }
+
+  # Attacker: password spray. One address tries many usernames, a few times each.
+  client_profiles {
+    profile_name: "password-spray"
+    client_address_pool {
+      addresses: "198.51.100.77"
+    }
+    db_name: "billing"
+    auth_method: "scram-sha-256"
+    users { db_user: "alice" }
+    users { db_user: "bob" }
+    users { db_user: "carol" }
+    users { db_user: "dave" }
+    users { db_user: "admin" }
+    users { db_user: "root" }
+    users { db_user: "test" }
+    users { db_user: "billing" }
+    outcome_weights {
+      outcome: CONNECTION_OUTCOME_AUTH_FAILED
+      weight: 1.0
+    }
+    burst {
+      bursts_per_day: 0.5
+      connections_per_burst_mean: 40.0
+      connections_per_burst_std_dev: 10.0
+      burst_duration {
+        seconds: 900
+      }
+    }
+    active_window: ACTIVE_WINDOW_TEST_ONLY
+    attacker_profile: ATTACKER_PROFILE_PASSWORD_SPRAY
+  }
+
+  # Attacker: stolen credentials. A known user logs in successfully from an
+  # address that user has never used.
+  client_profiles {
+    profile_name: "stolen-credentials"
+    client_address_pool {
+      addresses: "192.0.2.45"
+    }
+    db_user: "bob"
+    db_name: "billing"
+    application_name: "psql"
+    auth_method: "scram-sha-256"
+    burst {
+      bursts_per_day: 0.5
+      connections_per_burst_mean: 3.0
+      connections_per_burst_std_dev: 1.0
+      burst_duration {
+        seconds: 1800
+      }
+    }
+    active_window: ACTIVE_WINDOW_TEST_ONLY
+    attacker_profile: ATTACKER_PROFILE_STOLEN_CREDENTIALS
+  }
+
+  # Attacker: new user. A username never seen in training, e.g. a backdoor
+  # account, logs in from a known engineer address.
+  client_profiles {
+    profile_name: "new-user"
+    client_address_pool {
+      addresses: "10.20.0.12"
+    }
+    db_user: "svc_backup2"
+    db_name: "billing"
+    application_name: "psql"
+    auth_method: "scram-sha-256"
+    burst {
+      bursts_per_day: 0.2
+      connections_per_burst_mean: 2.0
+      connections_per_burst_std_dev: 1.0
+      burst_duration {
+        seconds: 600
+      }
+    }
+    active_window: ACTIVE_WINDOW_TEST_ONLY
+    attacker_profile: ATTACKER_PROFILE_NEW_USER
+  }
+
+  # Attacker: odd-hour login. A known user, from their usual address, logs in
+  # between 02:00 and 05:00 local business time (07:00 to 10:00 UTC).
+  # bursts_per_day counts the whole day, and bursts outside active_hours are
+  # skipped, so 8 per day gives about 1 per day inside the 3-hour window.
+  client_profiles {
+    profile_name: "odd-hour-login"
+    db_name: "billing"
+    application_name: "psql"
+    auth_method: "scram-sha-256"
+    users {
+      db_user: "alice"
+      client_address_pool {
+        addresses: "10.20.0.11"
+      }
+    }
+    burst {
+      bursts_per_day: 8.0
+      connections_per_burst_mean: 2.0
+      connections_per_burst_std_dev: 1.0
+      burst_duration {
+        seconds: 600
+      }
+    }
+    active_hours {
+      hour_start: 7
+      hour_end: 10
+    }
+    active_window: ACTIVE_WINDOW_TEST_ONLY
+    attacker_profile: ATTACKER_PROFILE_ODD_HOUR_LOGIN
   }
 }

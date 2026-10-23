@@ -59,25 +59,25 @@ var (
 	testEndTime      = testStartTime.Add(96 * time.Hour)
 )
 
-// generateTestConnectionLogs runs GenerateConnectionLogs over 2 training days and 2 test days.
+// generateTestConnectionLogs runs GenerateConnectionEvents over 2 training days and 2 test days.
 func generateTestConnectionLogs(t *testing.T, configText string, seed int64) []byte {
 	t.Helper()
 	connectionCfg := parseProto(t, configText, &genpb.ConnectionSamplingConfig{})
 	var output bytes.Buffer
 	rng := rand.New(rand.NewSource(seed))
-	if err := GenerateConnectionLogs(connectionCfg, testStartTime, testTrainEndTime, testEndTime, time.Hour, rng, &output); err != nil {
-		t.Fatalf("GenerateConnectionLogs() error = %v", err)
+	if err := GenerateConnectionEvents(connectionCfg, testStartTime, testTrainEndTime, testEndTime, time.Hour, rng, &output); err != nil {
+		t.Fatalf("GenerateConnectionEvents() error = %v", err)
 	}
 	return output.Bytes()
 }
 
-// readConnectionLogs decodes length-delimited ConnectionLogEntry records.
-func readConnectionLogs(t *testing.T, data []byte) []*genpb.ConnectionLogEntry {
+// readConnectionLogs decodes length-delimited ConnectionEvent records.
+func readConnectionLogs(t *testing.T, data []byte) []*genpb.ConnectionEvent {
 	t.Helper()
 	reader := bufio.NewReader(bytes.NewReader(data))
-	var entries []*genpb.ConnectionLogEntry
+	var entries []*genpb.ConnectionEvent
 	for {
-		entry := &genpb.ConnectionLogEntry{}
+		entry := &genpb.ConnectionEvent{}
 		err := protodelim.UnmarshalFrom(reader, entry)
 		if errors.Is(err, io.EOF) {
 			return entries
@@ -89,12 +89,12 @@ func readConnectionLogs(t *testing.T, data []byte) []*genpb.ConnectionLogEntry {
 	}
 }
 
-func TestGenerateConnectionLogs(t *testing.T) {
+func TestGenerateConnectionEvents(t *testing.T) {
 	entries := readConnectionLogs(t, generateTestConnectionLogs(t, testConnectionConfig, 42))
 
 	scannerRange := netip.MustParsePrefix("203.0.113.0/24")
 	backendPids := make(map[int32]bool)
-	entriesByProfile := make(map[genpb.AttackerProfile][]*genpb.ConnectionLogEntry)
+	entriesByProfile := make(map[genpb.AttackerProfile][]*genpb.ConnectionEvent)
 	var previousTimestampMs int64
 	for i, entry := range entries {
 		if entry.GetTimestampMs() < previousTimestampMs {
@@ -188,7 +188,7 @@ func TestGenerateConnectionLogsIsDeterministicForSeed(t *testing.T) {
 	firstOutput := generateTestConnectionLogs(t, testConnectionConfig, 7)
 	secondOutput := generateTestConnectionLogs(t, testConnectionConfig, 7)
 	if !bytes.Equal(firstOutput, secondOutput) {
-		t.Errorf("GenerateConnectionLogs() produced different output for the same seed")
+		t.Errorf("GenerateConnectionEvents() produced different output for the same seed")
 	}
 }
 
@@ -201,12 +201,94 @@ client_profiles: {
 	active_window: ACTIVE_WINDOW_TRAINING_ONLY
 }`, 1))
 	if len(entries) == 0 {
-		t.Fatalf("GenerateConnectionLogs() produced no connections, want training connections")
+		t.Fatalf("GenerateConnectionEvents() produced no connections, want training connections")
 	}
 	for _, entry := range entries {
 		if entry.GetTimestampMs() >= testTrainEndTime.UnixMilli() {
 			t.Fatalf("training-only connection at %d, after training end", entry.GetTimestampMs())
 		}
+	}
+}
+
+func TestGenerateConnectionEventsNamedUsers(t *testing.T) {
+	events := readConnectionLogs(t, generateTestConnectionLogs(t, `
+client_profiles: {
+	profile_name: "analysts"
+	client_address_pool: { addresses: "10.1.9.9" }
+	db_name: "warehouse"
+	users: { db_user: "alice" client_address_pool: { addresses: "10.1.0.5" } weight: 3.0 }
+	users: { db_user: "bob" db_name: "reports" client_address_pool: { cidr_ranges: "10.1.1.0/28" } }
+	users: { db_user: "carol" }
+	periodic: { interval: { seconds: 60 } }
+}`, 3))
+
+	bobRange := netip.MustParsePrefix("10.1.1.0/28")
+	connectionCountByUser := make(map[string]int)
+	for _, event := range events {
+		connectionCountByUser[event.GetDbUser()]++
+		address := netip.MustParseAddr(event.GetClientAddress())
+		switch event.GetDbUser() {
+		case "alice":
+			if address.String() != "10.1.0.5" || event.GetDbName() != "warehouse" {
+				t.Fatalf("alice connection has unexpected fields: %v", event)
+			}
+		case "bob":
+			if !bobRange.Contains(address) || event.GetDbName() != "reports" {
+				t.Fatalf("bob connection has unexpected fields: %v", event)
+			}
+		case "carol":
+			// carol has no pool of her own, so she uses the profile's.
+			if address.String() != "10.1.9.9" || event.GetDbName() != "warehouse" {
+				t.Fatalf("carol connection has unexpected fields: %v", event)
+			}
+		default:
+			t.Fatalf("unexpected db_user %q", event.GetDbUser())
+		}
+	}
+	// alice has weight 3, bob and carol weight 1 each, so alice gets about 60% of connections.
+	aliceShare := float64(connectionCountByUser["alice"]) / float64(len(events))
+	if aliceShare < 0.55 || aliceShare > 0.65 {
+		t.Errorf("alice share of connections = %.2f, want about 0.60", aliceShare)
+	}
+}
+
+func TestGenerateConnectionEventsActiveHours(t *testing.T) {
+	events := readConnectionLogs(t, generateTestConnectionLogs(t, `
+client_profiles: {
+	client_address_pool: { addresses: "10.0.0.5" }
+	db_user: "alice"
+	bucket_traffic: { queries_per_bucket_mean: 10.0 }
+	active_hours: { hour_start: 22 hour_end: 3 }
+}
+client_profiles: {
+	client_address_pool: { addresses: "10.0.0.6" }
+	db_user: "bob"
+	burst: { bursts_per_day: 24.0 connections_per_burst_mean: 5.0 burst_duration: { seconds: 60 } }
+	active_hours: { hour_start: 2 hour_end: 4 }
+}`, 5))
+
+	connectionCountByUser := make(map[string]int)
+	for _, event := range events {
+		connectionCountByUser[event.GetDbUser()]++
+		hour := time.UnixMilli(event.GetTimestampMs()).UTC().Hour()
+		switch event.GetDbUser() {
+		case "alice":
+			if hour >= 3 && hour < 22 {
+				t.Fatalf("alice connection at %02d:00 UTC, want 22:00 to 02:59", hour)
+			}
+		case "bob":
+			// A burst starting at 03:59 may spill a minute into 04:00.
+			if hour < 2 || hour > 4 {
+				t.Fatalf("bob connection at %02d:00 UTC, want 02:00 to 04:00", hour)
+			}
+		}
+	}
+	// 4 days of 5 active hours at 10 connections per hour.
+	if got, want := connectionCountByUser["alice"], 200; got != want {
+		t.Errorf("alice connections = %d, want %d", got, want)
+	}
+	if connectionCountByUser["bob"] == 0 {
+		t.Errorf("bob connections = 0, want bursts inside active hours")
 	}
 }
 

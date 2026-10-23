@@ -822,6 +822,131 @@ connection_sampling {
 }`, &cfgpb.QueryTemplateConfigs{}),
 			wantErr: false,
 		},
+		{
+			name: "connection_db_user_and_users_both_set",
+			input: parseProto(t, `
+connection_sampling {
+	client_profiles: {
+		client_address_pool: { addresses: "10.0.0.12" }
+		db_user: "app"
+		users: { db_user: "alice" }
+		periodic: { interval: { seconds: 600 } }
+	}
+}`, &cfgpb.QueryTemplateConfigs{}),
+			wantErr: true,
+		},
+		{
+			name: "connection_user_missing_db_user",
+			input: parseProto(t, `
+connection_sampling {
+	client_profiles: {
+		client_address_pool: { addresses: "10.0.0.12" }
+		users: { weight: 1.0 }
+		periodic: { interval: { seconds: 600 } }
+	}
+}`, &cfgpb.QueryTemplateConfigs{}),
+			wantErr: true,
+		},
+		{
+			name: "connection_user_negative_weight",
+			input: parseProto(t, `
+connection_sampling {
+	client_profiles: {
+		client_address_pool: { addresses: "10.0.0.12" }
+		users: { db_user: "alice" weight: -1.0 }
+		periodic: { interval: { seconds: 600 } }
+	}
+}`, &cfgpb.QueryTemplateConfigs{}),
+			wantErr: true,
+		},
+		{
+			name: "connection_user_invalid_address",
+			input: parseProto(t, `
+connection_sampling {
+	client_profiles: {
+		users: { db_user: "alice" client_address_pool: { addresses: "10.0.0.256" } }
+		periodic: { interval: { seconds: 600 } }
+	}
+}`, &cfgpb.QueryTemplateConfigs{}),
+			wantErr: true,
+		},
+		{
+			name: "connection_user_without_pool_needs_profile_pool",
+			input: parseProto(t, `
+connection_sampling {
+	client_profiles: {
+		users: { db_user: "alice" client_address_pool: { addresses: "10.1.0.5" } }
+		users: { db_user: "bob" }
+		periodic: { interval: { seconds: 600 } }
+	}
+}`, &cfgpb.QueryTemplateConfigs{}),
+			wantErr: true,
+		},
+		{
+			name: "valid_connection_users_with_own_pools",
+			input: parseProto(t, `
+connection_sampling {
+	client_profiles: {
+		users: { db_user: "alice" client_address_pool: { addresses: "10.1.0.5" } weight: 2.0 }
+		users: { db_user: "bob" db_name: "reports" client_address_pool: { cidr_ranges: "10.1.1.0/28" } }
+		periodic: { interval: { seconds: 600 } }
+	}
+}`, &cfgpb.QueryTemplateConfigs{}),
+			wantErr: false,
+		},
+		{
+			name: "valid_connection_users_share_profile_pool",
+			input: parseProto(t, `
+connection_sampling {
+	client_profiles: {
+		client_address_pool: { addresses: "198.51.100.77" }
+		users: { db_user: "admin" }
+		users: { db_user: "postgres" }
+		outcome_weights: { outcome: CONNECTION_OUTCOME_AUTH_FAILED weight: 1.0 }
+		periodic: { interval: { seconds: 600 } }
+	}
+}`, &cfgpb.QueryTemplateConfigs{}),
+			wantErr: false,
+		},
+		{
+			name: "connection_active_hours_out_of_range",
+			input: parseProto(t, `
+connection_sampling {
+	client_profiles: {
+		client_address_pool: { addresses: "10.0.0.12" }
+		db_user: "app"
+		periodic: { interval: { seconds: 600 } }
+		active_hours: { hour_start: 22 hour_end: 24 }
+	}
+}`, &cfgpb.QueryTemplateConfigs{}),
+			wantErr: true,
+		},
+		{
+			name: "connection_active_hours_equal",
+			input: parseProto(t, `
+connection_sampling {
+	client_profiles: {
+		client_address_pool: { addresses: "10.0.0.12" }
+		db_user: "app"
+		periodic: { interval: { seconds: 600 } }
+		active_hours: { hour_start: 3 hour_end: 3 }
+	}
+}`, &cfgpb.QueryTemplateConfigs{}),
+			wantErr: true,
+		},
+		{
+			name: "valid_connection_active_hours_past_midnight",
+			input: parseProto(t, `
+connection_sampling {
+	client_profiles: {
+		client_address_pool: { addresses: "10.0.0.12" }
+		db_user: "app"
+		periodic: { interval: { seconds: 600 } }
+		active_hours: { hour_start: 22 hour_end: 6 }
+	}
+}`, &cfgpb.QueryTemplateConfigs{}),
+			wantErr: false,
+		},
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {

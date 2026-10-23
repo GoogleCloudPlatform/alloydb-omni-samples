@@ -142,7 +142,7 @@ func validateConnectionSampling(connectionCfg *cfgpb.ConnectionSamplingConfig) e
 		return fmt.Errorf("configuration contains no client profiles")
 	}
 	for i, profile := range profiles {
-		if err := validateClientAddressPool(i, profile.GetClientAddressPool()); err != nil {
+		if err := validateDatabaseUsers(i, profile); err != nil {
 			return err
 		}
 		if err := validateOutcomeWeights(i, profile); err != nil {
@@ -151,24 +151,72 @@ func validateConnectionSampling(connectionCfg *cfgpb.ConnectionSamplingConfig) e
 		if err := validateConnectionSchedule(i, profile); err != nil {
 			return err
 		}
+		if err := validateActiveHours(i, profile); err != nil {
+			return err
+		}
 	}
 	return nil
 }
 
-// validateClientAddressPool ensures a profile has at least one well-formed address or CIDR range.
-func validateClientAddressPool(i int, pool *cfgpb.ClientAddressPool) error {
+// validateDatabaseUsers ensures every user a profile connects as has a name and at least one address.
+func validateDatabaseUsers(i int, profile *cfgpb.ClientProfile) error {
+	users := profile.GetUsers()
+	if len(users) > 0 && profile.GetDbUser() != "" {
+		return fmt.Errorf("config[%d]: set either db_user or users, not both", i)
+	}
+
+	// The profile pool is only optional when every user brings their own addresses.
+	isProfilePoolRequired := len(users) == 0
+	for j, user := range users {
+		if user.GetDbUser() == "" {
+			return fmt.Errorf("config[%d].users[%d]: db_user must be set", i, j)
+		}
+		if !isFiniteNonNegative(user.GetWeight()) {
+			return fmt.Errorf("config[%d].users[%d]: weight must be finite and non-negative", i, j)
+		}
+		if !user.HasClientAddressPool() {
+			isProfilePoolRequired = true
+			continue
+		}
+		if err := validateClientAddressPool(fmt.Sprintf("config[%d].users[%d]", i, j), user.GetClientAddressPool()); err != nil {
+			return err
+		}
+	}
+	if isProfilePoolRequired || profile.HasClientAddressPool() {
+		return validateClientAddressPool(fmt.Sprintf("config[%d]", i), profile.GetClientAddressPool())
+	}
+	return nil
+}
+
+// validateClientAddressPool ensures a pool has at least one well-formed address or CIDR range.
+func validateClientAddressPool(location string, pool *cfgpb.ClientAddressPool) error {
 	if len(pool.GetAddresses()) == 0 && len(pool.GetCidrRanges()) == 0 {
-		return fmt.Errorf("config[%d]: client_address_pool must contain at least one address or cidr_range", i)
+		return fmt.Errorf("%s: client_address_pool must contain at least one address or cidr_range", location)
 	}
 	for j, address := range pool.GetAddresses() {
 		if _, err := netip.ParseAddr(address); err != nil {
-			return fmt.Errorf("config[%d].client_address_pool.addresses[%d]: invalid IP address %q: %w", i, j, address, err)
+			return fmt.Errorf("%s.client_address_pool.addresses[%d]: invalid IP address %q: %w", location, j, address, err)
 		}
 	}
 	for j, cidrRange := range pool.GetCidrRanges() {
 		if _, err := netip.ParsePrefix(cidrRange); err != nil {
-			return fmt.Errorf("config[%d].client_address_pool.cidr_ranges[%d]: invalid CIDR range %q: %w", i, j, cidrRange, err)
+			return fmt.Errorf("%s.client_address_pool.cidr_ranges[%d]: invalid CIDR range %q: %w", location, j, cidrRange, err)
 		}
+	}
+	return nil
+}
+
+// validateActiveHours ensures a profile's UTC active hours are real hours and not an empty range.
+func validateActiveHours(i int, profile *cfgpb.ClientProfile) error {
+	if !profile.HasActiveHours() {
+		return nil
+	}
+	activeHours := profile.GetActiveHours()
+	if activeHours.GetHourStart() < 0 || activeHours.GetHourStart() > 23 || activeHours.GetHourEnd() < 0 || activeHours.GetHourEnd() > 23 {
+		return fmt.Errorf("config[%d].active_hours: hour_start (%d) and hour_end (%d) must be in [0, 23]", i, activeHours.GetHourStart(), activeHours.GetHourEnd())
+	}
+	if activeHours.GetHourStart() == activeHours.GetHourEnd() {
+		return fmt.Errorf("config[%d].active_hours: hour_start and hour_end must differ", i)
 	}
 	return nil
 }
@@ -200,8 +248,8 @@ func validateOutcomeWeights(i int, profile *cfgpb.ClientProfile) error {
 	}
 
 	// PostgreSQL only logs "connection authorized" after resolving the user.
-	if canBeAuthorized && profile.GetDbUser() == "" {
-		return fmt.Errorf("config[%d]: db_user is required when connections can be authorized", i)
+	if canBeAuthorized && profile.GetDbUser() == "" && len(profile.GetUsers()) == 0 {
+		return fmt.Errorf("config[%d]: db_user or users is required when connections can be authorized", i)
 	}
 	return nil
 }

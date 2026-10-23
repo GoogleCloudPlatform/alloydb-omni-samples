@@ -80,7 +80,7 @@ func main() {
 	log.Printf("Wrote %d connection logs to %q", rowCount, csvPath)
 }
 
-// exportConnectionLogsToCSV reads length-delimited ConnectionLogEntry records and writes one CSV row
+// exportConnectionLogsToCSV reads length-delimited ConnectionEvent records and writes one CSV row
 // per record, after a header row. It returns the number of records written.
 func exportConnectionLogsToCSV(reader protodelim.Reader, writer io.Writer) (int, error) {
 	csvWriter := csv.NewWriter(writer)
@@ -90,7 +90,7 @@ func exportConnectionLogsToCSV(reader protodelim.Reader, writer io.Writer) (int,
 
 	rowCount := 0
 	for {
-		entry := &genpb.ConnectionLogEntry{}
+		entry := &genpb.ConnectionEvent{}
 		err := protodelim.UnmarshalFrom(reader, entry)
 		if errors.Is(err, io.EOF) {
 			break
@@ -109,7 +109,7 @@ func exportConnectionLogsToCSV(reader protodelim.Reader, writer io.Writer) (int,
 }
 
 // formatConnectionLogRow converts one record into CSV cells matching csvHeader.
-func formatConnectionLogRow(entry *genpb.ConnectionLogEntry) []string {
+func formatConnectionLogRow(entry *genpb.ConnectionEvent) []string {
 	source := entry.GetSource()
 	return []string{
 		time.UnixMilli(entry.GetTimestampMs()).UTC().Format("2006-01-02 15:04:05.000"),

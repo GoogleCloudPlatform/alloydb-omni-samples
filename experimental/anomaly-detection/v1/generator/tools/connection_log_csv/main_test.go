@@ -15,16 +15,16 @@ import (
 	genpb "github.com/GoogleCloudPlatform/alloydb-omni-samples/experimental/anomaly-detection/v1/generator/proto"
 )
 
-func mustParseConnectionLog(t *testing.T, text string) *genpb.ConnectionLogEntry {
+func mustParseConnectionLog(t *testing.T, text string) *genpb.ConnectionEvent {
 	t.Helper()
-	entry := &genpb.ConnectionLogEntry{}
+	entry := &genpb.ConnectionEvent{}
 	if err := prototext.Unmarshal([]byte(text), entry); err != nil {
 		t.Fatalf("Failed to parse textproto: %v", err)
 	}
 	return entry
 }
 
-func encodeConnectionLogs(t *testing.T, entries ...*genpb.ConnectionLogEntry) []byte {
+func encodeConnectionLogs(t *testing.T, entries ...*genpb.ConnectionEvent) []byte {
 	t.Helper()
 	var encoded bytes.Buffer
 	for _, entry := range entries {

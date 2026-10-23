@@ -3,7 +3,7 @@ syntax = "proto3";
 package experimental.anomaly_detection.v1.generator.proto;
 
 import "google/protobuf/duration.proto";
-import "v1/generator/proto/connection_log_entry.proto";
+import "v1/generator/proto/connection_event.proto";
 
 option go_package = "github.com/GoogleCloudPlatform/alloydb-omni-samples/experimental/anomaly-detection/v1/generator/proto;generatorpb";
 
@@ -106,7 +106,7 @@ message PeakWindow {
 // generator's existing --start_time_ms, --train_end_time_ms, --end_time_ms and
 // --bucket_size_minutes flags.
 message ConnectionSamplingConfig {
-  // AlloyDB instance stamped on every generated ConnectionLogEntry.
+  // AlloyDB instance stamped on every generated ConnectionEvent.
   SourceInstance source = 1;
 
   repeated ClientProfile client_profiles = 2;
@@ -119,9 +119,10 @@ message ClientProfile {
   string profile_name = 1;
 
   // Addresses the profile connects from. One is picked per connection.
+  // Optional when every entry in users has its own client_address_pool.
   ClientAddressPool client_address_pool = 2;
 
-  // Empty for profiles that never authenticate.
+  // Empty for profiles that never authenticate. Cannot be combined with users.
   string db_user = 3;
   string db_name = 4;
   string application_name = 5;
@@ -152,6 +153,40 @@ message ClientProfile {
   // Ground truth for every connection from this profile. Connections are
   // labeled anomalous when this is not ATTACKER_PROFILE_UNSPECIFIED.
   AttackerProfile attacker_profile = 12;
+
+  // Named database users sharing this profile's schedule, e.g. a team of
+  // analysts who each connect from their own known addresses. One user is
+  // picked per connection. Cannot be combined with db_user.
+  repeated DatabaseUser users = 13;
+
+  // UTC hours the profile connects in. Connections outside these hours are
+  // not generated. All hours when unset.
+  HourWindow active_hours = 14;
+}
+
+// One database login used by a client profile.
+message DatabaseUser {
+  string db_user = 1;
+
+  // Defaults to the profile's db_name when empty.
+  string db_name = 2;
+
+  // Addresses this user connects from. Defaults to the profile's
+  // client_address_pool when empty.
+  ClientAddressPool client_address_pool = 3;
+
+  // Relative share of the profile's connections. 0 is treated as 1.
+  double weight = 4;
+}
+
+// A range of UTC hours. Wraps past midnight when hour_start > hour_end,
+// e.g. hour_start: 22 hour_end: 6 covers 22:00 to 05:59.
+message HourWindow {
+  // First hour included, in [0, 23].
+  int32 hour_start = 1;
+
+  // First hour excluded, in [0, 23]. Must differ from hour_start.
+  int32 hour_end = 2;
 }
 
 message ClientAddressPool {

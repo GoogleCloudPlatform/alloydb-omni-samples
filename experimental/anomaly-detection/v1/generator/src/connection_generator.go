@@ -37,10 +37,24 @@ type clientAddressSource struct {
 	rangeSampler *IPRangeSampler
 }
 
+// connectionUserState is one database user a profile connects as, with the addresses that user connects from.
+type connectionUserState struct {
+	dbUser         string
+	dbName         string
+	addressSources []clientAddressSource
+}
+
 // connectionProfileState holds one client profile's parsed settings and its schedule progress.
 type connectionProfileState struct {
-	profile        *genpb.ClientProfile
-	addressSources []clientAddressSource
+	profile *genpb.ClientProfile
+
+	users                 []connectionUserState
+	cumulativeUserWeights []float64
+
+	// UTC hours connections may happen in. Every hour is allowed when hasActiveHours is false.
+	hasActiveHours  bool
+	activeHourStart int
+	activeHourEnd   int
 
 	outcomes                 []genpb.ConnectionOutcome
 	cumulativeOutcomeWeights []float64
@@ -67,12 +81,14 @@ type sampledConnection struct {
 	isGroundTruthAnomalous bool
 }
 
-// GenerateConnectionLogs writes ConnectionLogEntry records bucket by bucket from startTime to endTime.
+// GenerateConnectionEvents writes ConnectionEvent records bucket by bucket from startTime to endTime.
 // Profiles are active according to their active_window, relative to trainEndTime.
-func GenerateConnectionLogs(connectionCfg *genpb.ConnectionSamplingConfig, startTime, trainEndTime, endTime time.Time, bucketSize time.Duration, rng *rand.Rand, w io.Writer) error {
+// Hours (peak windows, active hours) are UTC, so output does not depend on the machine's time zone.
+func GenerateConnectionEvents(connectionCfg *genpb.ConnectionSamplingConfig, startTime, trainEndTime, endTime time.Time, bucketSize time.Duration, rng *rand.Rand, w io.Writer) error {
 	if bucketSize < time.Millisecond {
 		return fmt.Errorf("bucket size must be at least 1ms, got %v", bucketSize)
 	}
+	startTime = startTime.UTC()
 
 	var profileStates []*connectionProfileState
 	for i, profile := range connectionCfg.GetClientProfiles() {
@@ -83,7 +99,7 @@ func GenerateConnectionLogs(connectionCfg *genpb.ConnectionSamplingConfig, start
 		profileStates = append(profileStates, profileState)
 	}
 
-	builder := newConnectionLogBuilder(connectionCfg.GetSource(), rng)
+	builder := newConnectionEventBuilder(connectionCfg.GetSource(), rng)
 	for bucketStart := startTime; bucketStart.Before(endTime); bucketStart = bucketStart.Add(bucketSize) {
 		bucketEnd := bucketStart.Add(bucketSize)
 		if bucketEnd.After(endTime) {
@@ -102,9 +118,9 @@ func GenerateConnectionLogs(connectionCfg *genpb.ConnectionSamplingConfig, start
 		})
 
 		for _, connection := range connections {
-			entry := builder.buildConnectionLog(connection, rng)
-			if _, err := protodelim.MarshalTo(w, entry); err != nil {
-				return fmt.Errorf("failed to write connection log: %w", err)
+			event := builder.buildConnectionEvent(connection, rng)
+			if _, err := protodelim.MarshalTo(w, event); err != nil {
+				return fmt.Errorf("failed to write connection event: %w", err)
 			}
 		}
 	}
@@ -115,22 +131,49 @@ func GenerateConnectionLogs(connectionCfg *genpb.ConnectionSamplingConfig, start
 func newConnectionProfileState(profile *genpb.ClientProfile, startMs int64, rng *rand.Rand) (*connectionProfileState, error) {
 	profileState := &connectionProfileState{profile: profile}
 
-	for _, address := range profile.GetClientAddressPool().GetAddresses() {
-		parsedAddress, err := netip.ParseAddr(address)
-		if err != nil {
-			return nil, fmt.Errorf("invalid IP address %q: %w", address, err)
-		}
-		profileState.addressSources = append(profileState.addressSources, clientAddressSource{fixedAddress: parsedAddress})
+	profileAddressSources, err := parseClientAddressPool(profile.GetClientAddressPool())
+	if err != nil {
+		return nil, err
 	}
-	for _, cidrRange := range profile.GetClientAddressPool().GetCidrRanges() {
-		rangeSampler, err := NewIPRangeSampler(cidrRange)
-		if err != nil {
-			return nil, err
-		}
-		profileState.addressSources = append(profileState.addressSources, clientAddressSource{rangeSampler: rangeSampler})
+	// Without a users list, the profile's own db_user is its single user.
+	configuredUsers := profile.GetUsers()
+	if len(configuredUsers) == 0 {
+		implicitUser := &genpb.DatabaseUser{}
+		implicitUser.SetDbUser(profile.GetDbUser())
+		configuredUsers = []*genpb.DatabaseUser{implicitUser}
 	}
-	if len(profileState.addressSources) == 0 {
-		return nil, fmt.Errorf("client_address_pool is empty")
+	var totalUserWeight float64
+	for _, configuredUser := range configuredUsers {
+		userState := connectionUserState{
+			dbUser:         configuredUser.GetDbUser(),
+			dbName:         configuredUser.GetDbName(),
+			addressSources: profileAddressSources,
+		}
+		if userState.dbName == "" {
+			userState.dbName = profile.GetDbName()
+		}
+		if configuredUser.HasClientAddressPool() {
+			userState.addressSources, err = parseClientAddressPool(configuredUser.GetClientAddressPool())
+			if err != nil {
+				return nil, fmt.Errorf("user %q: %w", configuredUser.GetDbUser(), err)
+			}
+		}
+		if len(userState.addressSources) == 0 {
+			return nil, fmt.Errorf("user %q has no client addresses", configuredUser.GetDbUser())
+		}
+		userWeight := configuredUser.GetWeight()
+		if userWeight == 0 {
+			userWeight = 1
+		}
+		totalUserWeight += userWeight
+		profileState.users = append(profileState.users, userState)
+		profileState.cumulativeUserWeights = append(profileState.cumulativeUserWeights, totalUserWeight)
+	}
+
+	if profile.HasActiveHours() {
+		profileState.hasActiveHours = true
+		profileState.activeHourStart = int(profile.GetActiveHours().GetHourStart())
+		profileState.activeHourEnd = int(profile.GetActiveHours().GetHourEnd())
 	}
 
 	// An empty outcome list means every connection is authorized.
@@ -172,6 +215,39 @@ func newConnectionProfileState(profile *genpb.ClientProfile, startMs int64, rng 
 	return profileState, nil
 }
 
+// parseClientAddressPool turns a pool's fixed addresses and CIDR ranges into address sources.
+func parseClientAddressPool(pool *genpb.ClientAddressPool) ([]clientAddressSource, error) {
+	var addressSources []clientAddressSource
+	for _, address := range pool.GetAddresses() {
+		parsedAddress, err := netip.ParseAddr(address)
+		if err != nil {
+			return nil, fmt.Errorf("invalid IP address %q: %w", address, err)
+		}
+		addressSources = append(addressSources, clientAddressSource{fixedAddress: parsedAddress})
+	}
+	for _, cidrRange := range pool.GetCidrRanges() {
+		rangeSampler, err := NewIPRangeSampler(cidrRange)
+		if err != nil {
+			return nil, err
+		}
+		addressSources = append(addressSources, clientAddressSource{rangeSampler: rangeSampler})
+	}
+	return addressSources, nil
+}
+
+// isWithinActiveHours reports whether a timestamp falls inside the profile's UTC active hours.
+func (s *connectionProfileState) isWithinActiveHours(timestampMs int64) bool {
+	if !s.hasActiveHours {
+		return true
+	}
+	hour := time.UnixMilli(timestampMs).UTC().Hour()
+	if s.activeHourStart < s.activeHourEnd {
+		return hour >= s.activeHourStart && hour < s.activeHourEnd
+	}
+	// The window wraps past midnight.
+	return hour >= s.activeHourStart || hour < s.activeHourEnd
+}
+
 // isProfileActive reports whether a profile produces connections in the training or test phase.
 func isProfileActive(activeWindow genpb.ActiveWindow, isTrainingPhase bool) bool {
 	switch activeWindow {
@@ -202,9 +278,13 @@ func (s *connectionProfileState) sampleConnections(bucketStart, bucketEnd time.T
 		isSpike := !isTrainingPhase && rng.Float64() < s.bucketTrafficConfig.GetBucketConfig().GetAnomalousSpikeProbability()
 		count := SampleQueryCount(s.bucketTrafficConfig, isSpike, bucketStart.Hour(), bucketStart.Weekday(), rng)
 		for i := 0; i < count; i++ {
+			timestampMs := SampleTimestampMs(s.bucketTrafficConfig, bucketStart, bucketDurationMs, rng)
+			if !s.isWithinActiveHours(timestampMs) {
+				continue
+			}
 			connections = append(connections, sampledConnection{
 				profileState:           s,
-				timestampMs:            SampleTimestampMs(s.bucketTrafficConfig, bucketStart, bucketDurationMs, rng),
+				timestampMs:            timestampMs,
 				isGroundTruthAnomalous: isAttacker || isSpike,
 			})
 		}
@@ -213,7 +293,7 @@ func (s *connectionProfileState) sampleConnections(bucketStart, bucketEnd time.T
 		// The schedule keeps advancing while inactive so it resumes on its own rhythm.
 		// Jitter is less than the interval, so connection times are strictly increasing.
 		for s.nextConnectionMs < bucketEndMs {
-			if isActive && s.nextConnectionMs >= bucketStartMs {
+			if isActive && s.nextConnectionMs >= bucketStartMs && s.isWithinActiveHours(s.nextConnectionMs) {
 				connections = append(connections, sampledConnection{
 					profileState:           s,
 					timestampMs:            s.nextConnectionMs,
@@ -230,6 +310,10 @@ func (s *connectionProfileState) sampleConnections(bucketStart, bucketEnd time.T
 			expectedBursts := burstCfg.GetBurstsPerDay() * float64(bucketDurationMs) / float64(millisecondsPerDay)
 			for burstCount := samplePoissonCount(expectedBursts, rng); burstCount > 0; burstCount-- {
 				burstStartMs := bucketStartMs + rng.Int63n(bucketDurationMs)
+				// Whole bursts are kept or skipped by their start time, so a burst is never cut in half.
+				if !s.isWithinActiveHours(burstStartMs) {
+					continue
+				}
 				connectionCount := int(math.Round(burstCfg.GetConnectionsPerBurstMean() + rng.NormFloat64()*burstCfg.GetConnectionsPerBurstStdDev()))
 				for i := 0; i < connectionCount; i++ {
 					s.pendingBurstTimestampsMs = append(s.pendingBurstTimestampsMs, burstStartMs+rng.Int63n(s.burstDurationMs))
@@ -272,56 +356,57 @@ func samplePoissonCount(mean float64, rng *rand.Rand) int {
 	return count
 }
 
-// connectionLogBuilder turns sampled connections into ConnectionLogEntry records.
-type connectionLogBuilder struct {
+// connectionEventBuilder turns sampled connections into ConnectionEvent records.
+type connectionEventBuilder struct {
 	source         *genpb.SourceInstance
 	nextBackendPid int32
 }
 
-func newConnectionLogBuilder(source *genpb.SourceInstance, rng *rand.Rand) *connectionLogBuilder {
-	return &connectionLogBuilder{
+func newConnectionEventBuilder(source *genpb.SourceInstance, rng *rand.Rand) *connectionEventBuilder {
+	return &connectionEventBuilder{
 		source:         source,
 		nextBackendPid: int32(minBackendPid + rng.Intn(maxBackendPid-minBackendPid)),
 	}
 }
 
-// buildConnectionLog fills one ConnectionLogEntry. Fields PostgreSQL would not have logged
+// buildConnectionEvent fills one ConnectionEvent. Fields PostgreSQL would not have logged
 // for the chosen outcome are left empty.
-func (b *connectionLogBuilder) buildConnectionLog(connection sampledConnection, rng *rand.Rand) *genpb.ConnectionLogEntry {
+func (b *connectionEventBuilder) buildConnectionEvent(connection sampledConnection, rng *rand.Rand) *genpb.ConnectionEvent {
 	profileState := connection.profileState
 	profile := profileState.profile
+	user := profileState.sampleUser(rng)
 	outcome := profileState.sampleOutcome(rng)
 
-	entry := &genpb.ConnectionLogEntry{}
-	entry.SetTimestampMs(connection.timestampMs)
-	entry.SetClientAddress(profileState.sampleClientAddress(rng).String())
-	entry.SetClientPort(int32(minClientPort + rng.Intn(maxClientPort-minClientPort+1)))
-	entry.SetOutcome(outcome)
-	// The source is shared, read-only, by every entry; marshaling does not modify it.
-	entry.SetSource(b.source)
-	entry.SetBackendPid(b.takeBackendPid())
-	entry.SetIsGroundTruthAnomalous(connection.isGroundTruthAnomalous)
-	entry.SetGroundTruthProfile(profile.GetAttackerProfile())
+	event := &genpb.ConnectionEvent{}
+	event.SetTimestampMs(connection.timestampMs)
+	event.SetClientAddress(user.sampleClientAddress(rng).String())
+	event.SetClientPort(int32(minClientPort + rng.Intn(maxClientPort-minClientPort+1)))
+	event.SetOutcome(outcome)
+	// The source is shared, read-only, by every event; marshaling does not modify it.
+	event.SetSource(b.source)
+	event.SetBackendPid(b.takeBackendPid())
+	event.SetIsGroundTruthAnomalous(connection.isGroundTruthAnomalous)
+	event.SetGroundTruthProfile(profile.GetAttackerProfile())
 
 	switch outcome {
 	case genpb.ConnectionOutcome_CONNECTION_OUTCOME_AUTHORIZED:
 		// "connection authenticated" and "connection authorized" lines carry all session details.
-		entry.SetDbUser(profile.GetDbUser())
-		entry.SetDbName(profile.GetDbName())
-		entry.SetAuthMethod(profile.GetAuthMethod())
-		entry.SetApplicationName(profile.GetApplicationName())
+		event.SetDbUser(user.dbUser)
+		event.SetDbName(user.dbName)
+		event.SetAuthMethod(profile.GetAuthMethod())
+		event.SetApplicationName(profile.GetApplicationName())
 	case genpb.ConnectionOutcome_CONNECTION_OUTCOME_AUTH_FAILED:
 		// The startup packet names the user and database, but the session is never authorized.
-		entry.SetDbUser(profile.GetDbUser())
-		entry.SetDbName(profile.GetDbName())
-		entry.SetAuthMethod(profile.GetAuthMethod())
+		event.SetDbUser(user.dbUser)
+		event.SetDbName(user.dbName)
+		event.SetAuthMethod(profile.GetAuthMethod())
 	}
 	// CONNECTION_OUTCOME_DROPPED_BEFORE_AUTH: only "connection received" is logged.
-	return entry
+	return event
 }
 
 // takeBackendPid returns the next backend PID, increasing like PostgreSQL's forked backends.
-func (b *connectionLogBuilder) takeBackendPid() int32 {
+func (b *connectionEventBuilder) takeBackendPid() int32 {
 	backendPid := b.nextBackendPid
 	b.nextBackendPid++
 	if b.nextBackendPid >= maxBackendPid {
@@ -342,9 +427,21 @@ func (s *connectionProfileState) sampleOutcome(rng *rand.Rand) genpb.ConnectionO
 	return s.outcomes[len(s.outcomes)-1]
 }
 
-// sampleClientAddress picks one pool entry uniformly, then an address within it if it is a range.
-func (s *connectionProfileState) sampleClientAddress(rng *rand.Rand) netip.Addr {
-	addressSource := s.addressSources[rng.Intn(len(s.addressSources))]
+// sampleUser picks a database user according to the profile's user weights.
+func (s *connectionProfileState) sampleUser(rng *rand.Rand) *connectionUserState {
+	totalWeight := s.cumulativeUserWeights[len(s.cumulativeUserWeights)-1]
+	randomWeight := rng.Float64() * totalWeight
+	for i, cumulativeWeight := range s.cumulativeUserWeights {
+		if randomWeight < cumulativeWeight {
+			return &s.users[i]
+		}
+	}
+	return &s.users[len(s.users)-1]
+}
+
+// sampleClientAddress picks one of the user's pool entries uniformly, then an address within it if it is a range.
+func (u *connectionUserState) sampleClientAddress(rng *rand.Rand) netip.Addr {
+	addressSource := u.addressSources[rng.Intn(len(u.addressSources))]
 	if addressSource.rangeSampler != nil {
 		return addressSource.rangeSampler.Sample(rng)
 	}

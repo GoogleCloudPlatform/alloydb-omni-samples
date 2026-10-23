@@ -6,9 +6,9 @@ option go_package = "github.com/GoogleCloudPlatform/alloydb-omni-samples/experim
 
 // Represents one connection attempt, joined from the AlloyDB "connection
 // received", "connection authenticated" and "connection authorized" log lines
-// that share a backend PID. Used both for synthetic data generation and for
-// log ingestion by the anomaly detection service application.
-message ConnectionLogEntry {
+// that share a backend PID. The generator writes these directly, so the
+// training and prediction services read them without a log parsing step.
+message ConnectionEvent {
   // Time of the "connection received" line.
   int64 timestamp_ms = 1;
 
@@ -64,6 +64,18 @@ enum AttackerProfile {
 
   // High-volume bursts of connections.
   ATTACKER_PROFILE_BURST_ATTACKER = 2;
+
+  // One address tries many different usernames, mostly failing.
+  ATTACKER_PROFILE_PASSWORD_SPRAY = 3;
+
+  // A known user logs in successfully from an address they never used.
+  ATTACKER_PROFILE_STOLEN_CREDENTIALS = 4;
+
+  // A username that never appeared in the training period.
+  ATTACKER_PROFILE_NEW_USER = 5;
+
+  // A known user logs in at an hour they normally never connect.
+  ATTACKER_PROFILE_ODD_HOUR_LOGIN = 6;
 }
 
 // AlloyDB instance that produced the log lines, from the Cloud Logging
