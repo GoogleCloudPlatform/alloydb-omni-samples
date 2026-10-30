@@ -43,7 +43,8 @@ connection_sampling {
   }
 
   # Normal: engineers connecting directly with psql or a SQL client, each
-  # from their own known addresses. Busiest during business hours (UTC).
+  # from their own known addresses. They work 12:00 to 23:59 UTC, busiest
+  # 13:00 to 21:59, so early-morning UTC logins are rare in training.
   client_profiles {
     profile_name: "engineers"
     db_name: "billing"
@@ -86,7 +87,7 @@ connection_sampling {
       weight: 0.02
     }
     bucket_traffic {
-      queries_per_bucket_mean: 4.0
+      queries_per_bucket_mean: 2.0
       queries_variation_std_dev: 1.0
       weekend_traffic_multiplier: 0.1
       peak_windows {
@@ -96,7 +97,70 @@ connection_sampling {
         multiplier: 5.0
       }
     }
+    active_hours {
+      hour_start: 12
+      hour_end: 0
+    }
     active_window: ACTIVE_WINDOW_ALL
+  }
+
+  # Normal, after training: a new hire who starts in validation. A new user
+  # from a new address that is not an attack, so the new-user and new-IP
+  # checks can produce false alarms.
+  client_profiles {
+    profile_name: "new-hire"
+    client_address_pool {
+      addresses: "10.20.0.14"
+    }
+    db_user: "erin"
+    db_name: "billing"
+    application_name: "psql"
+    auth_method: "scram-sha-256"
+    bucket_traffic {
+      queries_per_bucket_mean: 0.3
+      queries_variation_std_dev: 0.5
+      weekend_traffic_multiplier: 0.1
+      peak_windows {
+        window_name: "business_hours"
+        hour_start: 13
+        hour_end: 22
+        multiplier: 5.0
+      }
+    }
+    active_hours {
+      hour_start: 12
+      hour_end: 0
+    }
+    active_window: ACTIVE_WINDOW_TEST_ONLY
+  }
+
+  # Normal, after training: bob gets a new laptop with a new address. A known
+  # user on a new IP at normal hours, which looks like stolen credentials.
+  client_profiles {
+    profile_name: "bob-new-laptop"
+    client_address_pool {
+      addresses: "10.20.6.21"
+    }
+    db_user: "bob"
+    db_name: "billing"
+    application_name: "psql"
+    auth_method: "scram-sha-256"
+    bucket_traffic {
+      queries_per_bucket_mean: 0.3
+      queries_variation_std_dev: 0.5
+      weekend_traffic_multiplier: 0.1
+      peak_windows {
+        window_name: "business_hours"
+        hour_start: 13
+        hour_end: 22
+        multiplier: 5.0
+      }
+    }
+    active_hours {
+      hour_start: 12
+      hour_end: 0
+    }
+    active_window: ACTIVE_WINDOW_TEST_ONLY
   }
 
   # Normal: on-call DBA, a few logins a day from the VPN range at any hour.
@@ -171,7 +235,7 @@ connection_sampling {
       weight: 0.02
     }
     burst {
-      bursts_per_day: 0.5
+      bursts_per_day: 0.8
       connections_per_burst_mean: 500.0
       connections_per_burst_std_dev: 100.0
       burst_duration {
@@ -203,7 +267,7 @@ connection_sampling {
       weight: 1.0
     }
     burst {
-      bursts_per_day: 0.5
+      bursts_per_day: 0.8
       connections_per_burst_mean: 40.0
       connections_per_burst_std_dev: 10.0
       burst_duration {
@@ -226,7 +290,7 @@ connection_sampling {
     application_name: "psql"
     auth_method: "scram-sha-256"
     burst {
-      bursts_per_day: 0.5
+      bursts_per_day: 0.8
       connections_per_burst_mean: 3.0
       connections_per_burst_std_dev: 1.0
       burst_duration {
@@ -249,7 +313,7 @@ connection_sampling {
     application_name: "psql"
     auth_method: "scram-sha-256"
     burst {
-      bursts_per_day: 0.2
+      bursts_per_day: 0.8
       connections_per_burst_mean: 2.0
       connections_per_burst_std_dev: 1.0
       burst_duration {
