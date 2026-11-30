@@ -16,6 +16,10 @@
 #
 # Output: logs.binproto (all events) plus train.binproto, validation.binproto
 # and test.binproto, split by time in that order.
+#
+# Volume: about 65k normal logins on weekdays and 56k on weekends (never under
+# 50k a day), plus the health agent. In validation and test, attacks are about
+# 1% of logins. Each seed is about 2.4 GB on disk.
 
 connection_sampling {
   source {
@@ -95,6 +99,282 @@ connection_sampling {
         hour_start: 13
         hour_end: 22
         multiplier: 5.0
+      }
+    }
+    active_hours {
+      hour_start: 12
+      hour_end: 0
+    }
+    active_window: ACTIVE_WINDOW_ALL
+  }
+
+  # Normal: the rest of the company's staff (engineers, analysts, support)
+  # connecting directly, each from their own workstation address. This is the
+  # bulk of the traffic, sized for at least 50k logins every day so attacks are
+  # about 1% of logins. Same work hours as the engineers, so early-morning UTC
+  # logins stay rare.
+  client_profiles {
+    profile_name: "staff"
+    db_name: "billing"
+    application_name: "psql"
+    auth_method: "scram-sha-256"
+    users { db_user: "staff_001" client_address_pool { addresses: "10.60.0.1" } }
+    users { db_user: "staff_002" client_address_pool { addresses: "10.60.0.2" } }
+    users { db_user: "staff_003" client_address_pool { addresses: "10.60.0.3" } }
+    users { db_user: "staff_004" client_address_pool { addresses: "10.60.0.4" } }
+    users { db_user: "staff_005" client_address_pool { addresses: "10.60.0.5" } }
+    users { db_user: "staff_006" client_address_pool { addresses: "10.60.0.6" } }
+    users { db_user: "staff_007" client_address_pool { addresses: "10.60.0.7" } }
+    users { db_user: "staff_008" client_address_pool { addresses: "10.60.0.8" } }
+    users { db_user: "staff_009" client_address_pool { addresses: "10.60.0.9" } }
+    users { db_user: "staff_010" client_address_pool { addresses: "10.60.0.10" } }
+    users { db_user: "staff_011" client_address_pool { addresses: "10.60.0.11" } }
+    users { db_user: "staff_012" client_address_pool { addresses: "10.60.0.12" } }
+    users { db_user: "staff_013" client_address_pool { addresses: "10.60.0.13" } }
+    users { db_user: "staff_014" client_address_pool { addresses: "10.60.0.14" } }
+    users { db_user: "staff_015" client_address_pool { addresses: "10.60.0.15" } }
+    users { db_user: "staff_016" client_address_pool { addresses: "10.60.0.16" } }
+    users { db_user: "staff_017" client_address_pool { addresses: "10.60.0.17" } }
+    users { db_user: "staff_018" client_address_pool { addresses: "10.60.0.18" } }
+    users { db_user: "staff_019" client_address_pool { addresses: "10.60.0.19" } }
+    users { db_user: "staff_020" client_address_pool { addresses: "10.60.0.20" } }
+    users { db_user: "staff_021" client_address_pool { addresses: "10.60.0.21" } }
+    users { db_user: "staff_022" client_address_pool { addresses: "10.60.0.22" } }
+    users { db_user: "staff_023" client_address_pool { addresses: "10.60.0.23" } }
+    users { db_user: "staff_024" client_address_pool { addresses: "10.60.0.24" } }
+    users { db_user: "staff_025" client_address_pool { addresses: "10.60.0.25" } }
+    users { db_user: "staff_026" client_address_pool { addresses: "10.60.0.26" } }
+    users { db_user: "staff_027" client_address_pool { addresses: "10.60.0.27" } }
+    users { db_user: "staff_028" client_address_pool { addresses: "10.60.0.28" } }
+    users { db_user: "staff_029" client_address_pool { addresses: "10.60.0.29" } }
+    users { db_user: "staff_030" client_address_pool { addresses: "10.60.0.30" } }
+    users { db_user: "staff_031" client_address_pool { addresses: "10.60.0.31" } }
+    users { db_user: "staff_032" client_address_pool { addresses: "10.60.0.32" } }
+    users { db_user: "staff_033" client_address_pool { addresses: "10.60.0.33" } }
+    users { db_user: "staff_034" client_address_pool { addresses: "10.60.0.34" } }
+    users { db_user: "staff_035" client_address_pool { addresses: "10.60.0.35" } }
+    users { db_user: "staff_036" client_address_pool { addresses: "10.60.0.36" } }
+    users { db_user: "staff_037" client_address_pool { addresses: "10.60.0.37" } }
+    users { db_user: "staff_038" client_address_pool { addresses: "10.60.0.38" } }
+    users { db_user: "staff_039" client_address_pool { addresses: "10.60.0.39" } }
+    users { db_user: "staff_040" client_address_pool { addresses: "10.60.0.40" } }
+    users { db_user: "staff_041" client_address_pool { addresses: "10.60.0.41" } }
+    users { db_user: "staff_042" client_address_pool { addresses: "10.60.0.42" } }
+    users { db_user: "staff_043" client_address_pool { addresses: "10.60.0.43" } }
+    users { db_user: "staff_044" client_address_pool { addresses: "10.60.0.44" } }
+    users { db_user: "staff_045" client_address_pool { addresses: "10.60.0.45" } }
+    users { db_user: "staff_046" client_address_pool { addresses: "10.60.0.46" } }
+    users { db_user: "staff_047" client_address_pool { addresses: "10.60.0.47" } }
+    users { db_user: "staff_048" client_address_pool { addresses: "10.60.0.48" } }
+    users { db_user: "staff_049" client_address_pool { addresses: "10.60.0.49" } }
+    users { db_user: "staff_050" client_address_pool { addresses: "10.60.0.50" } }
+    users { db_user: "staff_051" client_address_pool { addresses: "10.60.0.51" } }
+    users { db_user: "staff_052" client_address_pool { addresses: "10.60.0.52" } }
+    users { db_user: "staff_053" client_address_pool { addresses: "10.60.0.53" } }
+    users { db_user: "staff_054" client_address_pool { addresses: "10.60.0.54" } }
+    users { db_user: "staff_055" client_address_pool { addresses: "10.60.0.55" } }
+    users { db_user: "staff_056" client_address_pool { addresses: "10.60.0.56" } }
+    users { db_user: "staff_057" client_address_pool { addresses: "10.60.0.57" } }
+    users { db_user: "staff_058" client_address_pool { addresses: "10.60.0.58" } }
+    users { db_user: "staff_059" client_address_pool { addresses: "10.60.0.59" } }
+    users { db_user: "staff_060" client_address_pool { addresses: "10.60.0.60" } }
+    users { db_user: "staff_061" client_address_pool { addresses: "10.60.0.61" } }
+    users { db_user: "staff_062" client_address_pool { addresses: "10.60.0.62" } }
+    users { db_user: "staff_063" client_address_pool { addresses: "10.60.0.63" } }
+    users { db_user: "staff_064" client_address_pool { addresses: "10.60.0.64" } }
+    users { db_user: "staff_065" client_address_pool { addresses: "10.60.0.65" } }
+    users { db_user: "staff_066" client_address_pool { addresses: "10.60.0.66" } }
+    users { db_user: "staff_067" client_address_pool { addresses: "10.60.0.67" } }
+    users { db_user: "staff_068" client_address_pool { addresses: "10.60.0.68" } }
+    users { db_user: "staff_069" client_address_pool { addresses: "10.60.0.69" } }
+    users { db_user: "staff_070" client_address_pool { addresses: "10.60.0.70" } }
+    users { db_user: "staff_071" client_address_pool { addresses: "10.60.0.71" } }
+    users { db_user: "staff_072" client_address_pool { addresses: "10.60.0.72" } }
+    users { db_user: "staff_073" client_address_pool { addresses: "10.60.0.73" } }
+    users { db_user: "staff_074" client_address_pool { addresses: "10.60.0.74" } }
+    users { db_user: "staff_075" client_address_pool { addresses: "10.60.0.75" } }
+    users { db_user: "staff_076" client_address_pool { addresses: "10.60.0.76" } }
+    users { db_user: "staff_077" client_address_pool { addresses: "10.60.0.77" } }
+    users { db_user: "staff_078" client_address_pool { addresses: "10.60.0.78" } }
+    users { db_user: "staff_079" client_address_pool { addresses: "10.60.0.79" } }
+    users { db_user: "staff_080" client_address_pool { addresses: "10.60.0.80" } }
+    users { db_user: "staff_081" client_address_pool { addresses: "10.60.0.81" } }
+    users { db_user: "staff_082" client_address_pool { addresses: "10.60.0.82" } }
+    users { db_user: "staff_083" client_address_pool { addresses: "10.60.0.83" } }
+    users { db_user: "staff_084" client_address_pool { addresses: "10.60.0.84" } }
+    users { db_user: "staff_085" client_address_pool { addresses: "10.60.0.85" } }
+    users { db_user: "staff_086" client_address_pool { addresses: "10.60.0.86" } }
+    users { db_user: "staff_087" client_address_pool { addresses: "10.60.0.87" } }
+    users { db_user: "staff_088" client_address_pool { addresses: "10.60.0.88" } }
+    users { db_user: "staff_089" client_address_pool { addresses: "10.60.0.89" } }
+    users { db_user: "staff_090" client_address_pool { addresses: "10.60.0.90" } }
+    users { db_user: "staff_091" client_address_pool { addresses: "10.60.0.91" } }
+    users { db_user: "staff_092" client_address_pool { addresses: "10.60.0.92" } }
+    users { db_user: "staff_093" client_address_pool { addresses: "10.60.0.93" } }
+    users { db_user: "staff_094" client_address_pool { addresses: "10.60.0.94" } }
+    users { db_user: "staff_095" client_address_pool { addresses: "10.60.0.95" } }
+    users { db_user: "staff_096" client_address_pool { addresses: "10.60.0.96" } }
+    users { db_user: "staff_097" client_address_pool { addresses: "10.60.0.97" } }
+    users { db_user: "staff_098" client_address_pool { addresses: "10.60.0.98" } }
+    users { db_user: "staff_099" client_address_pool { addresses: "10.60.0.99" } }
+    users { db_user: "staff_100" client_address_pool { addresses: "10.60.0.100" } }
+    users { db_user: "staff_101" client_address_pool { addresses: "10.60.0.101" } }
+    users { db_user: "staff_102" client_address_pool { addresses: "10.60.0.102" } }
+    users { db_user: "staff_103" client_address_pool { addresses: "10.60.0.103" } }
+    users { db_user: "staff_104" client_address_pool { addresses: "10.60.0.104" } }
+    users { db_user: "staff_105" client_address_pool { addresses: "10.60.0.105" } }
+    users { db_user: "staff_106" client_address_pool { addresses: "10.60.0.106" } }
+    users { db_user: "staff_107" client_address_pool { addresses: "10.60.0.107" } }
+    users { db_user: "staff_108" client_address_pool { addresses: "10.60.0.108" } }
+    users { db_user: "staff_109" client_address_pool { addresses: "10.60.0.109" } }
+    users { db_user: "staff_110" client_address_pool { addresses: "10.60.0.110" } }
+    users { db_user: "staff_111" client_address_pool { addresses: "10.60.0.111" } }
+    users { db_user: "staff_112" client_address_pool { addresses: "10.60.0.112" } }
+    users { db_user: "staff_113" client_address_pool { addresses: "10.60.0.113" } }
+    users { db_user: "staff_114" client_address_pool { addresses: "10.60.0.114" } }
+    users { db_user: "staff_115" client_address_pool { addresses: "10.60.0.115" } }
+    users { db_user: "staff_116" client_address_pool { addresses: "10.60.0.116" } }
+    users { db_user: "staff_117" client_address_pool { addresses: "10.60.0.117" } }
+    users { db_user: "staff_118" client_address_pool { addresses: "10.60.0.118" } }
+    users { db_user: "staff_119" client_address_pool { addresses: "10.60.0.119" } }
+    users { db_user: "staff_120" client_address_pool { addresses: "10.60.0.120" } }
+    users { db_user: "staff_121" client_address_pool { addresses: "10.60.0.121" } }
+    users { db_user: "staff_122" client_address_pool { addresses: "10.60.0.122" } }
+    users { db_user: "staff_123" client_address_pool { addresses: "10.60.0.123" } }
+    users { db_user: "staff_124" client_address_pool { addresses: "10.60.0.124" } }
+    users { db_user: "staff_125" client_address_pool { addresses: "10.60.0.125" } }
+    users { db_user: "staff_126" client_address_pool { addresses: "10.60.0.126" } }
+    users { db_user: "staff_127" client_address_pool { addresses: "10.60.0.127" } }
+    users { db_user: "staff_128" client_address_pool { addresses: "10.60.0.128" } }
+    users { db_user: "staff_129" client_address_pool { addresses: "10.60.0.129" } }
+    users { db_user: "staff_130" client_address_pool { addresses: "10.60.0.130" } }
+    users { db_user: "staff_131" client_address_pool { addresses: "10.60.0.131" } }
+    users { db_user: "staff_132" client_address_pool { addresses: "10.60.0.132" } }
+    users { db_user: "staff_133" client_address_pool { addresses: "10.60.0.133" } }
+    users { db_user: "staff_134" client_address_pool { addresses: "10.60.0.134" } }
+    users { db_user: "staff_135" client_address_pool { addresses: "10.60.0.135" } }
+    users { db_user: "staff_136" client_address_pool { addresses: "10.60.0.136" } }
+    users { db_user: "staff_137" client_address_pool { addresses: "10.60.0.137" } }
+    users { db_user: "staff_138" client_address_pool { addresses: "10.60.0.138" } }
+    users { db_user: "staff_139" client_address_pool { addresses: "10.60.0.139" } }
+    users { db_user: "staff_140" client_address_pool { addresses: "10.60.0.140" } }
+    users { db_user: "staff_141" client_address_pool { addresses: "10.60.0.141" } }
+    users { db_user: "staff_142" client_address_pool { addresses: "10.60.0.142" } }
+    users { db_user: "staff_143" client_address_pool { addresses: "10.60.0.143" } }
+    users { db_user: "staff_144" client_address_pool { addresses: "10.60.0.144" } }
+    users { db_user: "staff_145" client_address_pool { addresses: "10.60.0.145" } }
+    users { db_user: "staff_146" client_address_pool { addresses: "10.60.0.146" } }
+    users { db_user: "staff_147" client_address_pool { addresses: "10.60.0.147" } }
+    users { db_user: "staff_148" client_address_pool { addresses: "10.60.0.148" } }
+    users { db_user: "staff_149" client_address_pool { addresses: "10.60.0.149" } }
+    users { db_user: "staff_150" client_address_pool { addresses: "10.60.0.150" } }
+    users { db_user: "staff_151" client_address_pool { addresses: "10.60.0.151" } }
+    users { db_user: "staff_152" client_address_pool { addresses: "10.60.0.152" } }
+    users { db_user: "staff_153" client_address_pool { addresses: "10.60.0.153" } }
+    users { db_user: "staff_154" client_address_pool { addresses: "10.60.0.154" } }
+    users { db_user: "staff_155" client_address_pool { addresses: "10.60.0.155" } }
+    users { db_user: "staff_156" client_address_pool { addresses: "10.60.0.156" } }
+    users { db_user: "staff_157" client_address_pool { addresses: "10.60.0.157" } }
+    users { db_user: "staff_158" client_address_pool { addresses: "10.60.0.158" } }
+    users { db_user: "staff_159" client_address_pool { addresses: "10.60.0.159" } }
+    users { db_user: "staff_160" client_address_pool { addresses: "10.60.0.160" } }
+    users { db_user: "staff_161" client_address_pool { addresses: "10.60.0.161" } }
+    users { db_user: "staff_162" client_address_pool { addresses: "10.60.0.162" } }
+    users { db_user: "staff_163" client_address_pool { addresses: "10.60.0.163" } }
+    users { db_user: "staff_164" client_address_pool { addresses: "10.60.0.164" } }
+    users { db_user: "staff_165" client_address_pool { addresses: "10.60.0.165" } }
+    users { db_user: "staff_166" client_address_pool { addresses: "10.60.0.166" } }
+    users { db_user: "staff_167" client_address_pool { addresses: "10.60.0.167" } }
+    users { db_user: "staff_168" client_address_pool { addresses: "10.60.0.168" } }
+    users { db_user: "staff_169" client_address_pool { addresses: "10.60.0.169" } }
+    users { db_user: "staff_170" client_address_pool { addresses: "10.60.0.170" } }
+    users { db_user: "staff_171" client_address_pool { addresses: "10.60.0.171" } }
+    users { db_user: "staff_172" client_address_pool { addresses: "10.60.0.172" } }
+    users { db_user: "staff_173" client_address_pool { addresses: "10.60.0.173" } }
+    users { db_user: "staff_174" client_address_pool { addresses: "10.60.0.174" } }
+    users { db_user: "staff_175" client_address_pool { addresses: "10.60.0.175" } }
+    users { db_user: "staff_176" client_address_pool { addresses: "10.60.0.176" } }
+    users { db_user: "staff_177" client_address_pool { addresses: "10.60.0.177" } }
+    users { db_user: "staff_178" client_address_pool { addresses: "10.60.0.178" } }
+    users { db_user: "staff_179" client_address_pool { addresses: "10.60.0.179" } }
+    users { db_user: "staff_180" client_address_pool { addresses: "10.60.0.180" } }
+    users { db_user: "staff_181" client_address_pool { addresses: "10.60.0.181" } }
+    users { db_user: "staff_182" client_address_pool { addresses: "10.60.0.182" } }
+    users { db_user: "staff_183" client_address_pool { addresses: "10.60.0.183" } }
+    users { db_user: "staff_184" client_address_pool { addresses: "10.60.0.184" } }
+    users { db_user: "staff_185" client_address_pool { addresses: "10.60.0.185" } }
+    users { db_user: "staff_186" client_address_pool { addresses: "10.60.0.186" } }
+    users { db_user: "staff_187" client_address_pool { addresses: "10.60.0.187" } }
+    users { db_user: "staff_188" client_address_pool { addresses: "10.60.0.188" } }
+    users { db_user: "staff_189" client_address_pool { addresses: "10.60.0.189" } }
+    users { db_user: "staff_190" client_address_pool { addresses: "10.60.0.190" } }
+    users { db_user: "staff_191" client_address_pool { addresses: "10.60.0.191" } }
+    users { db_user: "staff_192" client_address_pool { addresses: "10.60.0.192" } }
+    users { db_user: "staff_193" client_address_pool { addresses: "10.60.0.193" } }
+    users { db_user: "staff_194" client_address_pool { addresses: "10.60.0.194" } }
+    users { db_user: "staff_195" client_address_pool { addresses: "10.60.0.195" } }
+    users { db_user: "staff_196" client_address_pool { addresses: "10.60.0.196" } }
+    users { db_user: "staff_197" client_address_pool { addresses: "10.60.0.197" } }
+    users { db_user: "staff_198" client_address_pool { addresses: "10.60.0.198" } }
+    users { db_user: "staff_199" client_address_pool { addresses: "10.60.0.199" } }
+    users { db_user: "staff_200" client_address_pool { addresses: "10.60.0.200" } }
+    users { db_user: "staff_201" client_address_pool { addresses: "10.60.0.201" } }
+    users { db_user: "staff_202" client_address_pool { addresses: "10.60.0.202" } }
+    users { db_user: "staff_203" client_address_pool { addresses: "10.60.0.203" } }
+    users { db_user: "staff_204" client_address_pool { addresses: "10.60.0.204" } }
+    users { db_user: "staff_205" client_address_pool { addresses: "10.60.0.205" } }
+    users { db_user: "staff_206" client_address_pool { addresses: "10.60.0.206" } }
+    users { db_user: "staff_207" client_address_pool { addresses: "10.60.0.207" } }
+    users { db_user: "staff_208" client_address_pool { addresses: "10.60.0.208" } }
+    users { db_user: "staff_209" client_address_pool { addresses: "10.60.0.209" } }
+    users { db_user: "staff_210" client_address_pool { addresses: "10.60.0.210" } }
+    users { db_user: "staff_211" client_address_pool { addresses: "10.60.0.211" } }
+    users { db_user: "staff_212" client_address_pool { addresses: "10.60.0.212" } }
+    users { db_user: "staff_213" client_address_pool { addresses: "10.60.0.213" } }
+    users { db_user: "staff_214" client_address_pool { addresses: "10.60.0.214" } }
+    users { db_user: "staff_215" client_address_pool { addresses: "10.60.0.215" } }
+    users { db_user: "staff_216" client_address_pool { addresses: "10.60.0.216" } }
+    users { db_user: "staff_217" client_address_pool { addresses: "10.60.0.217" } }
+    users { db_user: "staff_218" client_address_pool { addresses: "10.60.0.218" } }
+    users { db_user: "staff_219" client_address_pool { addresses: "10.60.0.219" } }
+    users { db_user: "staff_220" client_address_pool { addresses: "10.60.0.220" } }
+    users { db_user: "staff_221" client_address_pool { addresses: "10.60.0.221" } }
+    users { db_user: "staff_222" client_address_pool { addresses: "10.60.0.222" } }
+    users { db_user: "staff_223" client_address_pool { addresses: "10.60.0.223" } }
+    users { db_user: "staff_224" client_address_pool { addresses: "10.60.0.224" } }
+    users { db_user: "staff_225" client_address_pool { addresses: "10.60.0.225" } }
+    users { db_user: "staff_226" client_address_pool { addresses: "10.60.0.226" } }
+    users { db_user: "staff_227" client_address_pool { addresses: "10.60.0.227" } }
+    users { db_user: "staff_228" client_address_pool { addresses: "10.60.0.228" } }
+    users { db_user: "staff_229" client_address_pool { addresses: "10.60.0.229" } }
+    users { db_user: "staff_230" client_address_pool { addresses: "10.60.0.230" } }
+    users { db_user: "staff_231" client_address_pool { addresses: "10.60.0.231" } }
+    users { db_user: "staff_232" client_address_pool { addresses: "10.60.0.232" } }
+    users { db_user: "staff_233" client_address_pool { addresses: "10.60.0.233" } }
+    users { db_user: "staff_234" client_address_pool { addresses: "10.60.0.234" } }
+    users { db_user: "staff_235" client_address_pool { addresses: "10.60.0.235" } }
+    users { db_user: "staff_236" client_address_pool { addresses: "10.60.0.236" } }
+    users { db_user: "staff_237" client_address_pool { addresses: "10.60.0.237" } }
+    users { db_user: "staff_238" client_address_pool { addresses: "10.60.0.238" } }
+    users { db_user: "staff_239" client_address_pool { addresses: "10.60.0.239" } }
+    users { db_user: "staff_240" client_address_pool { addresses: "10.60.0.240" } }
+    outcome_weights {
+      outcome: CONNECTION_OUTCOME_AUTHORIZED
+      weight: 0.98
+    }
+    outcome_weights {
+      outcome: CONNECTION_OUTCOME_AUTH_FAILED
+      weight: 0.02
+    }
+    bucket_traffic {
+      queries_per_bucket_mean: 2700.0
+      queries_variation_std_dev: 100.0
+      weekend_traffic_multiplier: 0.85
+      peak_windows {
+        window_name: "business_hours"
+        hour_start: 13
+        hour_end: 22
+        multiplier: 3.0
       }
     }
     active_hours {
@@ -184,7 +464,7 @@ connection_sampling {
     active_window: ACTIVE_WINDOW_ALL
   }
 
-  # Attacker: internet scanner probing about every 10 minutes from a rotating range,
+  # Attacker: internet scanner probing about every 8 minutes from a rotating range,
   # trying default usernames when it gets as far as logging in.
   client_profiles {
     profile_name: "internet-scanner"
@@ -207,7 +487,7 @@ connection_sampling {
     }
     periodic {
       interval {
-        seconds: 600
+        seconds: 480
       }
       jitter {
         seconds: 60
@@ -235,9 +515,9 @@ connection_sampling {
       weight: 0.02
     }
     burst {
-      bursts_per_day: 0.8
-      connections_per_burst_mean: 500.0
-      connections_per_burst_std_dev: 100.0
+      bursts_per_day: 1.0
+      connections_per_burst_mean: 250.0
+      connections_per_burst_std_dev: 50.0
       burst_duration {
         seconds: 300
       }
@@ -267,9 +547,9 @@ connection_sampling {
       weight: 1.0
     }
     burst {
-      bursts_per_day: 0.8
-      connections_per_burst_mean: 40.0
-      connections_per_burst_std_dev: 10.0
+      bursts_per_day: 2.5
+      connections_per_burst_mean: 60.0
+      connections_per_burst_std_dev: 15.0
       burst_duration {
         seconds: 900
       }
@@ -290,9 +570,9 @@ connection_sampling {
     application_name: "psql"
     auth_method: "scram-sha-256"
     burst {
-      bursts_per_day: 0.8
-      connections_per_burst_mean: 3.0
-      connections_per_burst_std_dev: 1.0
+      bursts_per_day: 3.0
+      connections_per_burst_mean: 5.0
+      connections_per_burst_std_dev: 2.0
       burst_duration {
         seconds: 1800
       }
@@ -313,8 +593,8 @@ connection_sampling {
     application_name: "psql"
     auth_method: "scram-sha-256"
     burst {
-      bursts_per_day: 0.8
-      connections_per_burst_mean: 2.0
+      bursts_per_day: 3.0
+      connections_per_burst_mean: 3.0
       connections_per_burst_std_dev: 1.0
       burst_duration {
         seconds: 600
@@ -327,7 +607,7 @@ connection_sampling {
   # Attacker: odd-hour login. A known user, from their usual address, logs in
   # between 02:00 and 05:00 local business time (07:00 to 10:00 UTC).
   # bursts_per_day counts the whole day, and bursts outside active_hours are
-  # skipped, so 8 per day gives about 1 per day inside the 3-hour window.
+  # skipped, so 48 per day gives about 6 per day inside the 3-hour window.
   client_profiles {
     profile_name: "odd-hour-login"
     db_name: "billing"
@@ -340,7 +620,7 @@ connection_sampling {
       }
     }
     burst {
-      bursts_per_day: 8.0
+      bursts_per_day: 48.0
       connections_per_burst_mean: 2.0
       connections_per_burst_std_dev: 1.0
       burst_duration {
