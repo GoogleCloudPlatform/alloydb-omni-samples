@@ -1,0 +1,171 @@
+# Copyright 2026 Google LLC
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: fluentbit-otel-sidecar-config
+  namespace: default
+data:
+  parsers.conf: |
+    [MULTILINE_PARSER]
+        name          multiline-postgres
+        type          regex
+        flush_timeout 1000
+        rule          "start_state"   "/^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}\.\d+ [A-Z]+/"  "cont"
+        rule          "cont"          "/^(?!\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}\.\d+ [A-Z]+)/" "cont"
+  fluent-bit.conf: |
+    [SERVICE]
+        Flush           1
+        Daemon          Off
+        Log_Level       warn
+        Parsers_File    /fluent-bit/etc/parsers.conf
+        HTTP_Server     On
+        HTTP_Listen     0.0.0.0
+        HTTP_Port       2020
+        storage.metrics on
+
+    [INPUT]
+        Name              tail
+        Tag               postgres.log
+        Path              /obs/diagnostic/postgresql.log
+        Path_Key          log_file_path
+        Key               log
+        multiline.parser  multiline-postgres
+        DB                /obs/fb-otel-diag.db
+        DB.locking        true
+        DB.sync           normal
+        Refresh_Interval  1
+        Rotate_Wait       300
+        Read_from_Head    On
+        Skip_Long_Lines   Off
+        Buffer_Chunk_Size 64k
+        Buffer_Max_Size   10M
+        Mem_Buf_Limit     50MB
+
+    [INPUT]
+        Name              tail
+        Tag               postgres.internal
+        Path              /obs/diagnostic/postgresql.internal
+        Path_Key          log_file_path
+        Key               log
+        multiline.parser  multiline-postgres
+        DB                /obs/fb-otel-internal.db
+        DB.locking        true
+        DB.sync           normal
+        Refresh_Interval  1
+        Rotate_Wait       300
+        Read_from_Head    On
+        Skip_Long_Lines   Off
+        Buffer_Chunk_Size 64k
+        Buffer_Max_Size   10M
+        Mem_Buf_Limit     50MB
+
+    [INPUT]
+        Name              tail
+        Tag               postgres.audit
+        Path              /obs/diagnostic/postgresql.audit
+        Path_Key          log_file_path
+        Key               log
+        multiline.parser  multiline-postgres
+        DB                /obs/fb-otel-audit.db
+        DB.locking        true
+        DB.sync           normal
+        Refresh_Interval  1
+        Rotate_Wait       300
+        Read_from_Head    On
+        Skip_Long_Lines   Off
+        Buffer_Chunk_Size 64k
+        Buffer_Max_Size   10M
+        Mem_Buf_Limit     50MB
+
+    [FILTER]
+        Name    lua
+        Match   postgres.*
+        Script  /fluent-bit/etc/enrich.lua
+        Call    enrich
+
+    # Output ONLY postgresql.log to container stdout (for kubectl logs)
+    [OUTPUT]
+        Name    stdout
+        Match   postgres.log
+        Format  json_lines
+
+    # Forward all 3 log streams (log, internal, audit) via OTLP to OTel Gateway
+    [OUTPUT]
+        Name                     opentelemetry
+        Match                    postgres.*
+        Host                     otel-gateway.default.svc.cluster.local
+        Port                     4318
+        Logs_uri                 /v1/logs
+        Tls                      Off
+        logs_body_key            $log
+        logs_body_key_attributes true
+        Retry_Limit              False
+  enrich.lua: |
+    local db_ns = "n/a"
+    local db_cluster = "n/a"
+    local db_instance = "n/a"
+    local db_node = "n/a"
+
+    do
+        local f = io.open("/etc/podinfo/labels", "r")
+        if f then
+            local content = f:read("*a")
+            f:close()
+            if content then
+                db_ns = string.match(content, 'alloydbomni%.internal%.dbadmin%.goog/dbcluster%-ns="([^"]+)"') or "n/a"
+                db_cluster = string.match(content, 'alloydbomni%.internal%.dbadmin%.goog/dbcluster="([^"]+)"') or "n/a"
+                db_instance = string.match(content, 'alloydbomni%.internal%.dbadmin%.goog/dbinstance="([^"]+)"') or "n/a"
+                db_node = string.match(content, 'alloydbomni%.internal%.dbadmin%.goog/instance="([^"]+)"') or "n/a"
+            end
+        end
+    end
+
+    function enrich(tag, timestamp, record)
+        record["dbnamespace"] = db_ns
+        record["dbcluster"] = db_cluster
+        record["dbinstance"] = db_instance
+        record["dbnode"] = db_node
+        record["log_type"] = tag
+        return 1, timestamp, record
+    end
+---
+apiVersion: alloydbomni.dbadmin.goog/v1
+kind: Sidecar
+metadata:
+  name: fluentbit-otel-sidecar
+  namespace: default
+spec:
+  additionalVolumes:
+  - name: fluentbit-config
+    configMap:
+      name: fluentbit-otel-sidecar-config
+  sidecars:
+  - name: logging-collector
+    image: fluent/fluent-bit:3.1.9
+    command: ["/fluent-bit/bin/fluent-bit"]
+    args: ["-c", "/fluent-bit/etc/fluent-bit.conf"]
+    resources:
+      requests:
+        cpu: 500m
+        memory: 512Mi
+      limits:
+        cpu: 500m
+        memory: 512Mi
+    volumeMounts:
+    - name: obsdisk
+      mountPath: /obs
+    - name: fluentbit-config
+      mountPath: /fluent-bit/etc/
