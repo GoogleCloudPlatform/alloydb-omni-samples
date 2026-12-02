@@ -154,7 +154,7 @@ spec:
       name: fluentbit-otel-sidecar-config
   sidecars:
   - name: logging-collector
-    image: fluent/fluent-bit:3.1.9
+    image: docker.io/fluent/fluent-bit:3.1.9
     command: ["/fluent-bit/bin/fluent-bit"]
     args: ["-c", "/fluent-bit/etc/fluent-bit.conf"]
     resources:
@@ -164,6 +164,11 @@ spec:
       limits:
         cpu: 500m
         memory: 512Mi
+    securityContext:
+      runAsNonRoot: true
+      allowPrivilegeEscalation: false
+      capabilities:
+        drop: ["ALL"]
     volumeMounts:
     - name: obsdisk
       mountPath: /obs

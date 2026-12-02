@@ -19,6 +19,13 @@ This directory contains production-validated manifests for exporting PostgreSQL 
 | [`otel-gateway-elasticsearch.yaml`](otel-gateway-elasticsearch.yaml) | Central OTel Collector Gateway exporting to Elasticsearch 8.x / OpenSearch Data Streams (`logs-alloydbomni-default*` and `metrics-prometheusreceiver-default*`). |
 | [`otel-gateway-prometheus.yaml`](otel-gateway-prometheus.yaml) | Central OTel Collector Gateway exposing a Prometheus scrape endpoint (`:9187`) and optional `prometheusremotewrite` push. |
 | [`otel-gateway-loki.yaml`](otel-gateway-loki.yaml) | Central OTel Collector Gateway exporting logs to Grafana Loki via native OTLP (`/otlp`) or legacy push (`/loki/api/v1/push`). |
+| [`otel-gateway-openshift-redhat.yaml`](otel-gateway-openshift-redhat.yaml) | OpenShift-certified Central OTel Collector Gateway using the Red Hat build of OpenTelemetry (`registry.redhat.io/rhosdt/opentelemetry-collector-rhel9`, `restricted-v2` SCC, raw metrics + OTLP logs). |
+
+## OpenShift Notes (`restricted-v2` SCC & Red Hat Build)
+
+*   **Logging Sidecar (`fluentbit-sidecar.yaml`)**: Uses `docker.io/fluent/fluent-bit:3.1.9` with `runAsNonRoot: true`, `allowPrivilegeEscalation: false`, and `capabilities.drop: ["ALL"]` (no hardcoded UID/GID), so it works unmodified on both GKE/vanilla Kubernetes and OpenShift `restricted-v2` SCC while preserving `Guaranteed` Pod QoS.
+*   **Red Hat build of OpenTelemetry (`otel-gateway-openshift-redhat.yaml`)**: Recommended on OpenShift when a Red Hat–certified collector image (`registry.redhat.io/rhosdt/opentelemetry-collector-rhel9`) is required. It supports `otlp_grpc`, `otlp_http` (recommended for OpenShift Logging / LokiStack / Loki 3.x), `prometheus`, `prometheus_remote_write`, and `googlecloud` exporters under `restricted-v2` SCC, but does **not** include the `metricstransform` processor or `elasticsearch` exporter.
+*   **Upstream `opentelemetry-collector-contrib` on OpenShift**: If you need the 104-metric `metricstransform` `_per_dbinstance_*` / `_per_dbcluster_*` rollups or the `elasticsearch` exporter on OpenShift, use one of the 5 `otel-gateway-*.yaml` manifests and remove the `fsGroup: 10001` line (OpenShift `restricted-v2` assigns `fsGroup` automatically).
 
 ## Quickstart
 

@@ -1990,10 +1990,19 @@ spec:
     spec:
       serviceAccountName: otel-gateway-sa
       securityContext:
+        runAsNonRoot: true
+        seccompProfile:
+          type: RuntimeDefault
+        # Keep fsGroup: 10001 on GKE/vanilla Kubernetes for PVC write access;
+        # remove this line on OpenShift (restricted-v2 SCC assigns fsGroup automatically).
         fsGroup: 10001
       containers:
       - name: otel-collector
-        image: otel/opentelemetry-collector-contrib:0.114.0
+        image: docker.io/otel/opentelemetry-collector-contrib:0.114.0
+        securityContext:
+          allowPrivilegeEscalation: false
+          capabilities:
+            drop: ["ALL"]
         args: ["--config=/etc/otelcol-contrib/config.yaml"]
         envFrom:
         - secretRef:

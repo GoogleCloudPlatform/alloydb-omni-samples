@@ -1,0 +1,277 @@
+# Copyright 2026 Google LLC
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+#
+# OpenShift-certified Central OpenTelemetry Collector Gateway using the
+# Red Hat build of OpenTelemetry (registry.redhat.io/rhosdt/opentelemetry-collector-rhel9).
+#
+# Note on included components (Red Hat build of OpenTelemetry v0.158.0):
+# - Supported exporters: otlp_grpc, otlp_http (recommended for Loki 3.x / LokiStack),
+#   prometheus, prometheus_remote_write, googlecloud.
+# - Not included: metricstransform processor (used for _per_dbinstance_* / _per_dbcluster_*
+#   rollups) and elasticsearch exporter. If you need metricstransform rollups or Elasticsearch,
+#   use the upstream otel-gateway-*.yaml manifests with fsGroup: 10001 removed.
+
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: otel-gateway-sa
+  namespace: default
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: otel-gateway-sd-role
+  namespace: default
+rules:
+- apiGroups: [""]
+  resources: ["services", "endpoints", "pods"]
+  verbs: ["get", "list", "watch"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: otel-gateway-sd-rb
+  namespace: default
+subjects:
+- kind: ServiceAccount
+  name: otel-gateway-sa
+  namespace: default
+roleRef:
+  kind: Role
+  name: otel-gateway-sd-role
+  apiGroup: rbac.authorization.k8s.io
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: otel-gateway-queue-pvc
+  namespace: default
+spec:
+  accessModes:
+  - ReadWriteOnce
+  resources:
+    requests:
+      storage: 10Gi
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: otel-gateway-config
+  namespace: default
+data:
+  config.yaml: |
+    extensions:
+      file_storage/queue:
+        directory: /var/lib/otelcol/queue
+
+    receivers:
+      otlp:
+        protocols:
+          grpc:
+            endpoint: 0.0.0.0:4317
+          http:
+            endpoint: 0.0.0.0:4318
+
+      prometheus:
+        config:
+          scrape_configs:
+          - job_name: alloydb-omni-dbcluster
+            scrape_interval: 15s
+            honor_labels: true
+            kubernetes_sd_configs:
+            - role: service
+              namespaces:
+                names:
+                - default
+            relabel_configs:
+            - source_labels: [__meta_kubernetes_service_label_alloydbomni_internal_dbadmin_goog_task_type]
+              action: keep
+              regex: monitoring
+            - source_labels: [__meta_kubernetes_service_label_alloydbomni_internal_dbadmin_goog_dbcluster]
+              action: keep
+              regex: dbcluster-sample
+            - source_labels: [__meta_kubernetes_service_port_name]
+              action: keep
+              regex: metricsalloydbomni
+            - source_labels: [__meta_kubernetes_service_label_alloydbomni_internal_dbadmin_goog_dbcluster]
+              target_label: instance
+
+    processors:
+      memory_limiter:
+        check_interval: 1s
+        limit_mib: 1600
+        spike_limit_mib: 400
+      filter/keep_omni_metrics:
+        metrics:
+          include:
+            match_type: regexp
+            metric_names:
+            - "^alloydb_omni_.*"
+      groupbyattrs/logs:
+        keys: [dbnamespace, dbcluster, dbinstance, dbnode, log_type]
+      batch/metrics:
+        send_batch_size: 8192
+        timeout: 15s
+      batch/logs:
+        send_batch_size: 4096
+        timeout: 2s
+
+    exporters:
+      # Option 1: Prometheus Pull Endpoint on :9187 (OpenShift User Workload Monitoring)
+      prometheus:
+        endpoint: 0.0.0.0:9187
+        add_metric_suffixes: false
+        metric_expiration: 30s
+
+      # Option 2: OTLP/gRPC (e.g. Datadog, Splunk, Dynatrace, New Relic, Tempo/Mimir)
+      otlp_grpc:
+        endpoint: otlp-sink.observability.svc.cluster.local:4317
+        compression: gzip
+        tls:
+          insecure: false # Configure ca_file/cert_file/key_file for production TLS/mTLS
+        sending_queue:
+          enabled: true
+          num_consumers: 10
+          queue_size: 5000
+          storage: file_storage/queue
+
+      # Option 3: OTLP/HTTP (e.g. OpenShift Logging / LokiStack / Loki 3.x /otlp)
+      # otlp_http/loki:
+      #   endpoint: http://loki.observability.svc.cluster.local:3100/otlp
+      #   compression: gzip
+      #   sending_queue:
+      #     enabled: true
+      #     num_consumers: 10
+      #     queue_size: 5000
+      #     storage: file_storage/queue
+
+      # Option 4: Google Cloud Logging & Cloud Monitoring
+      # googlecloud:
+      #   project: <YOUR_GCP_PROJECT_ID>
+      #   log:
+      #     default_log_name: alloydb-omni
+      #   metric:
+      #     prefix: workload.googleapis.com
+      #     skip_create_descriptor: false
+      #     instrumentation_library_labels: false
+      #     create_service_timeseries: false
+      #     service_resource_labels: false
+      #   sending_queue:
+      #     enabled: true
+      #     num_consumers: 10
+      #     queue_size: 5000
+      #     storage: file_storage/queue
+
+    service:
+      extensions: [file_storage/queue]
+      telemetry:
+        metrics:
+          readers:
+          - pull:
+              exporter:
+                prometheus:
+                  host: 0.0.0.0
+                  port: 8888
+      pipelines:
+        metrics:
+          receivers: [prometheus]
+          processors: [memory_limiter, filter/keep_omni_metrics, batch/metrics]
+          exporters: [prometheus, otlp_grpc]
+        logs:
+          receivers: [otlp]
+          processors: [memory_limiter, groupbyattrs/logs, batch/logs]
+          exporters: [otlp_grpc]
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: otel-gateway
+  namespace: default
+  labels:
+    app: otel-gateway
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: otel-gateway
+  template:
+    metadata:
+      labels:
+        app: otel-gateway
+    spec:
+      serviceAccountName: otel-gateway-sa
+      securityContext:
+        runAsNonRoot: true
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+      - name: otel-collector
+        image: registry.redhat.io/rhosdt/opentelemetry-collector-rhel9:latest
+        args: ["--config=/etc/otelcol/config.yaml"]
+        securityContext:
+          allowPrivilegeEscalation: false
+          capabilities:
+            drop: ["ALL"]
+        ports:
+        - name: otlp-grpc
+          containerPort: 4317
+        - name: otlp-http
+          containerPort: 4318
+        - name: prom-metrics
+          containerPort: 9187
+        - name: telemetry
+          containerPort: 8888
+        resources:
+          requests:
+            cpu: 500m
+            memory: 512Mi
+          limits:
+            cpu: 2000m
+            memory: 2Gi
+        volumeMounts:
+        - name: config
+          mountPath: /etc/otelcol
+        - name: queue-storage
+          mountPath: /var/lib/otelcol/queue
+      volumes:
+      - name: config
+        configMap:
+          name: otel-gateway-config
+      - name: queue-storage
+        persistentVolumeClaim:
+          claimName: otel-gateway-queue-pvc
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: otel-gateway
+  namespace: default
+  labels:
+    app: otel-gateway
+spec:
+  selector:
+    app: otel-gateway
+  ports:
+  - name: otlp-grpc
+    port: 4317
+    targetPort: 4317
+  - name: otlp-http
+    port: 4318
+    targetPort: 4318
+  - name: prom-metrics
+    port: 9187
+    targetPort: 9187
+  - name: telemetry
+    port: 8888
+    targetPort: 8888
