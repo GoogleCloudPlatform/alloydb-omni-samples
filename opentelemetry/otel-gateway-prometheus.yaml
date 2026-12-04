@@ -1930,15 +1930,9 @@ data:
         timeout: 500ms
 
     exporters:
-      # Option A (Recommended): Prometheus Pull Endpoint on :9187
-      prometheus:
-        endpoint: 0.0.0.0:9187
-        add_metric_suffixes: false
-        metric_expiration: 30s
-
-      # Option B: Prometheus Remote Write Push Exporter
+      # Prometheus Remote Write Push Exporter
       prometheusremotewrite:
-        endpoint: http://prometheus.observability.svc.cluster.local:9090/api/v1/write
+        endpoint: http://prometheus.observability.svc.cluster.local:9090/api/v1/write # Replace with your Prometheus Remote Write URL
         add_metric_suffixes: false
         external_labels:
           export_mode: remote_write
@@ -1962,7 +1956,7 @@ data:
         metrics:
           receivers: [prometheus]
           processors: [memory_limiter, filter/keep_omni_metrics, batch/metrics, groupbyattrs/metrics, transform/align_metrics, metricstransform]
-          exporters: [prometheus, prometheusremotewrite]
+          exporters: [prometheusremotewrite]
 ---
 apiVersion: apps/v1
 kind: Deployment
@@ -1973,6 +1967,8 @@ metadata:
     app: otel-gateway
 spec:
   replicas: 1
+  strategy:
+    type: Recreate
   selector:
     matchLabels:
       app: otel-gateway
@@ -2008,8 +2004,6 @@ spec:
           containerPort: 4317
         - name: otlp-http
           containerPort: 4318
-        - name: prom-metrics
-          containerPort: 9187
         - name: telemetry
           containerPort: 8888
         resources:
@@ -2055,9 +2049,6 @@ spec:
   - name: otlp-http
     port: 4318
     targetPort: 4318
-  - name: prom-metrics
-    port: 9187
-    targetPort: 9187
   - name: telemetry
     port: 8888
     targetPort: 8888

@@ -12,11 +12,20 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+# Authentication Modes (both live-verified with otelcol-google:0.166.0):
+# - Mode B (Recommended on GKE — Workload Identity): Keep the iam.gke.io/gcp-service-account
+#   annotation below. Grant the GSA roles/logging.logWriter, roles/monitoring.metricWriter, and
+#   roles/iam.workloadIdentityUser for <PROJECT_ID>.svc.id.goog[default/otel-gateway-sa].
+# - Mode A (On-Prem / OpenShift / Kubeadm / Explicit SA Key): Remove the annotation below,
+#   create Secret/gcp-sa-key (key: sa-key.json), and uncomment the GOOGLE_APPLICATION_CREDENTIALS
+#   env var and gcp-sa-key volume/volumeMount in the Deployment below.
 apiVersion: v1
 kind: ServiceAccount
 metadata:
   name: otel-gateway-sa
   namespace: default
+  annotations:
+    iam.gke.io/gcp-service-account: otel-gateway@<YOUR_GCP_PROJECT_ID>.iam.gserviceaccount.com
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: Role
@@ -41,28 +50,6 @@ roleRef:
   kind: Role
   name: otel-gateway-sd-role
   apiGroup: rbac.authorization.k8s.io
----
-# Required for Mode A (On-Prem / OpenShift / Kubeadm / Explicit GCP SA Key).
-# For Mode B (GKE Workload Identity): annotate ServiceAccount/otel-gateway-sa with iam.gke.io/gcp-service-account=<GSA>@<PROJECT>.iam.gserviceaccount.com
-# (granted roles/logging.logWriter + roles/monitoring.metricWriter + roles/iam.workloadIdentityUser), and omit this Secret and the gcp-sa-key volume/env in Deployment.
-apiVersion: v1
-kind: Secret
-metadata:
-  name: gcp-sa-key
-  namespace: default
-type: Opaque
-stringData:
-  sa-key.json: |
-    {
-      "type": "service_account",
-      "project_id": "REPLACE_WITH_GCP_PROJECT_ID",
-      "private_key_id": "REPLACE_WITH_KEY_ID",
-      "private_key": "-----BEGIN PRIVATE KEY-----\n...\n-----END PRIVATE KEY-----\n",
-      "client_email": "otel-gateway@REPLACE_WITH_GCP_PROJECT_ID.iam.gserviceaccount.com",
-      "client_id": "000000000000000000000",
-      "auth_uri": "https://accounts.google.com/o/oauth2/auth",
-      "token_uri": "https://oauth2.googleapis.com/token"
-    }
 ---
 apiVersion: v1
 kind: PersistentVolumeClaim
@@ -144,8 +131,8 @@ data:
         metric_statements:
           - context: datapoint
             statements:
-              - set(time, TruncateTime(Now(), Duration("15s")))
-              - set(start_time_unix_nano, 0) where start_time_unix_nano > 0
+              - set(datapoint.time, TruncateTime(Now(), Duration("15s")))
+              - set(datapoint.start_time_unix_nano, 0) where datapoint.start_time_unix_nano > 0
 
       groupbyattrs/logs:
         keys:
@@ -155,7 +142,7 @@ data:
           - dbnode
           - log_type
 
-      metricstransform:
+      metrics_transform:
         transforms:
         - include: alloydb_omni_node_cpu_mcpu
           action: insert
@@ -1944,11 +1931,11 @@ data:
         log_statements:
           - context: log
             statements:
-              - set(attributes["dbnamespace"], resource.attributes["dbnamespace"])
-              - set(attributes["dbcluster"], resource.attributes["dbcluster"])
-              - set(attributes["dbinstance"], resource.attributes["dbinstance"])
-              - set(attributes["dbnode"], resource.attributes["dbnode"])
-              - set(attributes["log_type"], resource.attributes["log_type"])
+              - set(log.attributes["dbnamespace"], resource.attributes["dbnamespace"])
+              - set(log.attributes["dbcluster"], resource.attributes["dbcluster"])
+              - set(log.attributes["dbinstance"], resource.attributes["dbinstance"])
+              - set(log.attributes["dbnode"], resource.attributes["dbnode"])
+              - set(log.attributes["log_type"], resource.attributes["log_type"])
 
     exporters:
       googlecloud:
@@ -1974,11 +1961,16 @@ data:
           level: info
         metrics:
           level: detailed
-          address: 0.0.0.0:8888
+          readers:
+            - pull:
+                exporter:
+                  prometheus:
+                    host: '0.0.0.0'
+                    port: 8888
       pipelines:
         metrics:
           receivers: [prometheus]
-          processors: [memory_limiter, filter/keep_omni_metrics, batch/metrics, groupbyattrs/metrics, transform/align_metrics, metricstransform]
+          processors: [memory_limiter, filter/keep_omni_metrics, batch/metrics, groupbyattrs/metrics, transform/align_metrics, metrics_transform]
           exporters: [googlecloud]
         logs:
           receivers: [otlp]
@@ -1994,6 +1986,8 @@ metadata:
     app: otel-gateway
 spec:
   replicas: 1
+  strategy:
+    type: Recreate
   selector:
     matchLabels:
       app: otel-gateway
@@ -2012,16 +2006,16 @@ spec:
         fsGroup: 10001
       containers:
       - name: otel-collector
-        image: docker.io/otel/opentelemetry-collector-contrib:0.114.0
+        image: us-docker.pkg.dev/cloud-ops-agents-artifacts/google-cloud-opentelemetry-collector/otelcol-google:0.166.0
         securityContext:
           allowPrivilegeEscalation: false
           capabilities:
             drop: ["ALL"]
-        args: ["--config=/etc/otelcol-contrib/config.yaml"]
-        # For Mode B (GKE Workload Identity / Node ADC), comment out GOOGLE_APPLICATION_CREDENTIALS and the gcp-sa-key volumeMount
-        env:
-        - name: GOOGLE_APPLICATION_CREDENTIALS
-          value: /etc/gcp/sa-key.json
+        args: ["--config=/etc/otelcol-google/config.yaml"]
+        # Mode A (Explicit SA Key): uncomment env, volumeMount, and volume below.
+        # env:
+        # - name: GOOGLE_APPLICATION_CREDENTIALS
+        #   value: /etc/gcp/sa-key.json
         ports:
         - name: otlp-grpc
           containerPort: 4317
@@ -2038,19 +2032,19 @@ spec:
             memory: 2Gi
         volumeMounts:
         - name: config
-          mountPath: /etc/otelcol-contrib
-        - name: gcp-sa-key
-          mountPath: /etc/gcp
-          readOnly: true
+          mountPath: /etc/otelcol-google
+        # - name: gcp-sa-key
+        #   mountPath: /etc/gcp
+        #   readOnly: true
         - name: queue-storage
           mountPath: /var/lib/otelcol/queue
       volumes:
+      # - name: gcp-sa-key
+      #   secret:
+      #     secretName: gcp-sa-key
       - name: config
         configMap:
           name: otel-gateway-config
-      - name: gcp-sa-key
-        secret:
-          secretName: gcp-sa-key
       - name: queue-storage
         persistentVolumeClaim:
           claimName: otel-gateway-queue-pvc
@@ -2072,9 +2066,6 @@ spec:
   - name: otlp-http
     port: 4318
     targetPort: 4318
-  - name: prom-metrics
-    port: 9187
-    targetPort: 9187
   - name: telemetry
     port: 8888
     targetPort: 8888

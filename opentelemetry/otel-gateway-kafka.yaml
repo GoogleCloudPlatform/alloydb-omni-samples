@@ -1,0 +1,2068 @@
+# Copyright 2026 Google LLC
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: otel-gateway-sa
+  namespace: default
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: otel-gateway-sd-role
+  namespace: default
+rules:
+- apiGroups: [""]
+  resources: ["services", "endpoints", "pods"]
+  verbs: ["get", "list", "watch"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: otel-gateway-sd-rb
+  namespace: default
+subjects:
+- kind: ServiceAccount
+  name: otel-gateway-sa
+  namespace: default
+roleRef:
+  kind: Role
+  name: otel-gateway-sd-role
+  apiGroup: rbac.authorization.k8s.io
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: otel-gateway-queue-pvc
+  namespace: default
+spec:
+  accessModes:
+    - ReadWriteOnce
+  resources:
+    requests:
+      storage: 10Gi
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: otel-gateway-config
+  namespace: default
+data:
+  config.yaml: |
+    extensions:
+      file_storage/queue:
+        directory: /var/lib/otelcol/queue
+        create_directory: true
+        timeout: 10s
+
+    receivers:
+      otlp:
+        protocols:
+          grpc:
+            endpoint: 0.0.0.0:4317
+          http:
+            endpoint: 0.0.0.0:4318
+
+      prometheus:
+        config:
+          scrape_configs:
+            - job_name: 'alloydb-omni-dbcluster'
+              scrape_interval: 15s
+              honor_labels: true
+              kubernetes_sd_configs:
+                - role: service
+                  namespaces:
+                    names:
+                      - default
+              relabel_configs:
+                - source_labels: [__meta_kubernetes_service_label_alloydbomni_internal_dbadmin_goog_task_type]
+                  action: keep
+                  regex: monitoring
+                - source_labels: [__meta_kubernetes_service_label_alloydbomni_internal_dbadmin_goog_dbcluster]
+                  action: keep
+                  regex: dbcluster-sample
+                - source_labels: [__meta_kubernetes_service_port_name]
+                  action: keep
+                  regex: metricsalloydbomni
+                - source_labels: [__meta_kubernetes_service_label_alloydbomni_internal_dbadmin_goog_dbcluster]
+                  target_label: instance
+
+    processors:
+      memory_limiter:
+        check_interval: 1s
+        limit_mib: 1600
+        spike_limit_mib: 400
+
+      filter/keep_omni_metrics:
+        error_mode: ignore
+        metrics:
+          metric:
+            - 'not IsMatch(name, "^alloydb_omni_.*")'
+
+      batch/metrics:
+        send_batch_size: 100000
+        timeout: 15s
+
+      groupbyattrs/metrics:
+        keys: []
+
+      transform/align_metrics:
+        metric_statements:
+          - context: datapoint
+            statements:
+              - set(time, TruncateTime(Now(), Duration("15s")))
+              - set(start_time_unix_nano, 0) where start_time_unix_nano > 0
+
+      groupbyattrs/logs:
+        keys:
+          - dbnamespace
+          - dbcluster
+          - dbinstance
+          - dbnode
+          - log_type
+
+      metricstransform:
+        transforms:
+        - include: alloydb_omni_node_cpu_mcpu
+          action: insert
+          new_name: alloydb_omni_node_cpu_mcpu_per_dbinstance_min
+          operations:
+            - action: aggregate_labels
+              label_set: [dbnamespace, dbcluster, dbcluster_type, dbinstance, dbinstance_type]
+              aggregation_type: min
+        - include: alloydb_omni_node_cpu_mcpu
+          action: insert
+          new_name: alloydb_omni_node_cpu_mcpu_per_dbcluster_min
+          operations:
+            - action: aggregate_labels
+              label_set: [dbnamespace, dbcluster, dbcluster_type]
+              aggregation_type: min
+        - include: alloydb_omni_node_cpu_mcpu
+          action: insert
+          new_name: alloydb_omni_node_cpu_mcpu_per_dbinstance_max
+          operations:
+            - action: aggregate_labels
+              label_set: [dbnamespace, dbcluster, dbcluster_type, dbinstance, dbinstance_type]
+              aggregation_type: max
+        - include: alloydb_omni_node_cpu_mcpu
+          action: insert
+          new_name: alloydb_omni_node_cpu_mcpu_per_dbcluster_max
+          operations:
+            - action: aggregate_labels
+              label_set: [dbnamespace, dbcluster, dbcluster_type]
+              aggregation_type: max
+        - include: alloydb_omni_node_cpu_mcpu
+          action: insert
+          new_name: alloydb_omni_node_cpu_mcpu_per_dbinstance_sum
+          operations:
+            - action: aggregate_labels
+              label_set: [dbnamespace, dbcluster, dbcluster_type, dbinstance, dbinstance_type]
+              aggregation_type: sum
+        - include: alloydb_omni_node_cpu_mcpu
+          action: insert
+          new_name: alloydb_omni_node_cpu_mcpu_per_dbcluster_sum
+          operations:
+            - action: aggregate_labels
+              label_set: [dbnamespace, dbcluster, dbcluster_type]
+              aggregation_type: sum
+        - include: alloydb_omni_node_cpu_usage_second_total
+          action: insert
+          new_name: alloydb_omni_node_cpu_usage_second_total_per_dbinstance_max
+          operations:
+            - action: aggregate_labels
+              label_set: [dbnamespace, dbcluster, dbcluster_type, dbinstance, dbinstance_type]
+              aggregation_type: max
+        - include: alloydb_omni_node_cpu_usage_second_total
+          action: insert
+          new_name: alloydb_omni_node_cpu_usage_second_total_per_dbcluster_max
+          operations:
+            - action: aggregate_labels
+              label_set: [dbnamespace, dbcluster, dbcluster_type]
+              aggregation_type: max
+        - include: alloydb_omni_node_cpu_usage_second_total
+          action: insert
+          new_name: alloydb_omni_node_cpu_usage_second_total_per_dbinstance_mean
+          operations:
+            - action: aggregate_labels
+              label_set: [dbnamespace, dbcluster, dbcluster_type, dbinstance, dbinstance_type]
+              aggregation_type: mean
+        - include: alloydb_omni_node_cpu_usage_second_total
+          action: insert
+          new_name: alloydb_omni_node_cpu_usage_second_total_per_dbcluster_mean
+          operations:
+            - action: aggregate_labels
+              label_set: [dbnamespace, dbcluster, dbcluster_type]
+              aggregation_type: mean
+        - include: alloydb_omni_node_cpu_usage_second_total
+          action: insert
+          new_name: alloydb_omni_node_cpu_usage_second_total_per_dbinstance_sum
+          operations:
+            - action: aggregate_labels
+              label_set: [dbnamespace, dbcluster, dbcluster_type, dbinstance, dbinstance_type]
+              aggregation_type: sum
+        - include: alloydb_omni_node_cpu_usage_second_total
+          action: insert
+          new_name: alloydb_omni_node_cpu_usage_second_total_per_dbcluster_sum
+          operations:
+            - action: aggregate_labels
+              label_set: [dbnamespace, dbcluster, dbcluster_type]
+              aggregation_type: sum
+        - include: alloydb_omni_memory_available_byte
+          action: insert
+          new_name: alloydb_omni_memory_available_byte_per_dbinstance_min
+          operations:
+            - action: aggregate_labels
+              label_set: [dbnamespace, dbcluster, dbcluster_type, dbinstance, dbinstance_type]
+              aggregation_type: min
+        - include: alloydb_omni_memory_available_byte
+          action: insert
+          new_name: alloydb_omni_memory_available_byte_per_dbcluster_min
+          operations:
+            - action: aggregate_labels
+              label_set: [dbnamespace, dbcluster, dbcluster_type]
+              aggregation_type: min
+        - include: alloydb_omni_memory_available_byte
+          action: insert
+          new_name: alloydb_omni_memory_available_byte_per_dbinstance_mean
+          operations:
+            - action: aggregate_labels
+              label_set: [dbnamespace, dbcluster, dbcluster_type, dbinstance, dbinstance_type]
+              aggregation_type: mean
+        - include: alloydb_omni_memory_available_byte
+          action: insert
+          new_name: alloydb_omni_memory_available_byte_per_dbcluster_mean
+          operations:
+            - action: aggregate_labels
+              label_set: [dbnamespace, dbcluster, dbcluster_type]
+              aggregation_type: mean
+        - include: alloydb_omni_memory_used_byte
+          action: insert
+          new_name: alloydb_omni_memory_used_byte_per_dbinstance_max
+          operations:
+            - action: aggregate_labels
+              label_set: [dbnamespace, dbcluster, dbcluster_type, dbinstance, dbinstance_type]
+              aggregation_type: max
+        - include: alloydb_omni_memory_used_byte
+          action: insert
+          new_name: alloydb_omni_memory_used_byte_per_dbcluster_max
+          operations:
+            - action: aggregate_labels
+              label_set: [dbnamespace, dbcluster, dbcluster_type]
+              aggregation_type: max
+        - include: alloydb_omni_memory_used_byte
+          action: insert
+          new_name: alloydb_omni_memory_used_byte_per_dbinstance_mean
+          operations:
+            - action: aggregate_labels
+              label_set: [dbnamespace, dbcluster, dbcluster_type, dbinstance, dbinstance_type]
+              aggregation_type: mean
+        - include: alloydb_omni_memory_used_byte
+          action: insert
+          new_name: alloydb_omni_memory_used_byte_per_dbcluster_mean
+          operations:
+            - action: aggregate_labels
+              label_set: [dbnamespace, dbcluster, dbcluster_type]
+              aggregation_type: mean
+        - include: alloydb_omni_memory_used_byte
+          action: insert
+          new_name: alloydb_omni_memory_used_byte_per_dbinstance_sum
+          operations:
+            - action: aggregate_labels
+              label_set: [dbnamespace, dbcluster, dbcluster_type, dbinstance, dbinstance_type]
+              aggregation_type: sum
+        - include: alloydb_omni_memory_used_byte
+          action: insert
+          new_name: alloydb_omni_memory_used_byte_per_dbcluster_sum
+          operations:
+            - action: aggregate_labels
+              label_set: [dbnamespace, dbcluster, dbcluster_type]
+              aggregation_type: sum
+        - include: alloydb_omni_memory_limit_byte
+          action: insert
+          new_name: alloydb_omni_memory_limit_byte_per_dbinstance_min
+          operations:
+            - action: aggregate_labels
+              label_set: [dbnamespace, dbcluster, dbcluster_type, dbinstance, dbinstance_type]
+              aggregation_type: min
+        - include: alloydb_omni_memory_limit_byte
+          action: insert
+          new_name: alloydb_omni_memory_limit_byte_per_dbcluster_min
+          operations:
+            - action: aggregate_labels
+              label_set: [dbnamespace, dbcluster, dbcluster_type]
+              aggregation_type: min
+        - include: alloydb_omni_memory_limit_byte
+          action: insert
+          new_name: alloydb_omni_memory_limit_byte_per_dbinstance_max
+          operations:
+            - action: aggregate_labels
+              label_set: [dbnamespace, dbcluster, dbcluster_type, dbinstance, dbinstance_type]
+              aggregation_type: max
+        - include: alloydb_omni_memory_limit_byte
+          action: insert
+          new_name: alloydb_omni_memory_limit_byte_per_dbcluster_max
+          operations:
+            - action: aggregate_labels
+              label_set: [dbnamespace, dbcluster, dbcluster_type]
+              aggregation_type: max
+        - include: alloydb_omni_memory_limit_byte
+          action: insert
+          new_name: alloydb_omni_memory_limit_byte_per_dbinstance_sum
+          operations:
+            - action: aggregate_labels
+              label_set: [dbnamespace, dbcluster, dbcluster_type, dbinstance, dbinstance_type]
+              aggregation_type: sum
+        - include: alloydb_omni_memory_limit_byte
+          action: insert
+          new_name: alloydb_omni_memory_limit_byte_per_dbcluster_sum
+          operations:
+            - action: aggregate_labels
+              label_set: [dbnamespace, dbcluster, dbcluster_type]
+              aggregation_type: sum
+        - include: alloydb_omni_node_storage_usage_per_disk_byte
+          action: insert
+          new_name: alloydb_omni_node_storage_usage_per_disk_byte_per_dbinstance_max
+          operations:
+            - action: aggregate_labels
+              label_set: [dbnamespace, dbcluster, dbcluster_type, dbinstance, dbinstance_type, disk]
+              aggregation_type: max
+        - include: alloydb_omni_node_storage_usage_per_disk_byte
+          action: insert
+          new_name: alloydb_omni_node_storage_usage_per_disk_byte_per_dbcluster_max
+          operations:
+            - action: aggregate_labels
+              label_set: [dbnamespace, dbcluster, dbcluster_type, disk]
+              aggregation_type: max
+        - include: alloydb_omni_node_storage_usage_per_disk_byte
+          action: insert
+          new_name: alloydb_omni_node_storage_usage_per_disk_byte_per_dbinstance_sum
+          operations:
+            - action: aggregate_labels
+              label_set: [dbnamespace, dbcluster, dbcluster_type, dbinstance, dbinstance_type, disk]
+              aggregation_type: sum
+        - include: alloydb_omni_node_storage_usage_per_disk_byte
+          action: insert
+          new_name: alloydb_omni_node_storage_usage_per_disk_byte_per_dbcluster_sum
+          operations:
+            - action: aggregate_labels
+              label_set: [dbnamespace, dbcluster, dbcluster_type, disk]
+              aggregation_type: sum
+        - include: alloydb_omni_node_storage_limit_per_disk_byte
+          action: insert
+          new_name: alloydb_omni_node_storage_limit_per_disk_byte_per_dbinstance_min
+          operations:
+            - action: aggregate_labels
+              label_set: [dbnamespace, dbcluster, dbcluster_type, dbinstance, dbinstance_type, disk]
+              aggregation_type: min
+        - include: alloydb_omni_node_storage_limit_per_disk_byte
+          action: insert
+          new_name: alloydb_omni_node_storage_limit_per_disk_byte_per_dbcluster_min
+          operations:
+            - action: aggregate_labels
+              label_set: [dbnamespace, dbcluster, dbcluster_type, disk]
+              aggregation_type: min
+        - include: alloydb_omni_node_storage_limit_per_disk_byte
+          action: insert
+          new_name: alloydb_omni_node_storage_limit_per_disk_byte_per_dbinstance_sum
+          operations:
+            - action: aggregate_labels
+              label_set: [dbnamespace, dbcluster, dbcluster_type, dbinstance, dbinstance_type, disk]
+              aggregation_type: sum
+        - include: alloydb_omni_node_storage_limit_per_disk_byte
+          action: insert
+          new_name: alloydb_omni_node_storage_limit_per_disk_byte_per_dbcluster_sum
+          operations:
+            - action: aggregate_labels
+              label_set: [dbnamespace, dbcluster, dbcluster_type, disk]
+              aggregation_type: sum
+        - include: alloydb_omni_node_storage_read_ops_count_total
+          action: insert
+          new_name: alloydb_omni_node_storage_read_ops_count_total_per_dbinstance_sum
+          operations:
+            - action: aggregate_labels
+              label_set: [dbnamespace, dbcluster, dbcluster_type, dbinstance, dbinstance_type, disk]
+              aggregation_type: sum
+        - include: alloydb_omni_node_storage_read_ops_count_total
+          action: insert
+          new_name: alloydb_omni_node_storage_read_ops_count_total_per_dbcluster_sum
+          operations:
+            - action: aggregate_labels
+              label_set: [dbnamespace, dbcluster, dbcluster_type, disk]
+              aggregation_type: sum
+        - include: alloydb_omni_node_storage_write_ops_count_total
+          action: insert
+          new_name: alloydb_omni_node_storage_write_ops_count_total_per_dbinstance_sum
+          operations:
+            - action: aggregate_labels
+              label_set: [dbnamespace, dbcluster, dbcluster_type, dbinstance, dbinstance_type, disk]
+              aggregation_type: sum
+        - include: alloydb_omni_node_storage_write_ops_count_total
+          action: insert
+          new_name: alloydb_omni_node_storage_write_ops_count_total_per_dbcluster_sum
+          operations:
+            - action: aggregate_labels
+              label_set: [dbnamespace, dbcluster, dbcluster_type, disk]
+              aggregation_type: sum
+        - include: alloydb_omni_node_storage_read_bytes_count_total
+          action: insert
+          new_name: alloydb_omni_node_storage_read_bytes_count_total_per_dbinstance_sum
+          operations:
+            - action: aggregate_labels
+              label_set: [dbnamespace, dbcluster, dbcluster_type, dbinstance, dbinstance_type, disk]
+              aggregation_type: sum
+        - include: alloydb_omni_node_storage_read_bytes_count_total
+          action: insert
+          new_name: alloydb_omni_node_storage_read_bytes_count_total_per_dbcluster_sum
+          operations:
+            - action: aggregate_labels
+              label_set: [dbnamespace, dbcluster, dbcluster_type, disk]
+              aggregation_type: sum
+        - include: alloydb_omni_node_storage_write_bytes_count_total
+          action: insert
+          new_name: alloydb_omni_node_storage_write_bytes_count_total_per_dbinstance_sum
+          operations:
+            - action: aggregate_labels
+              label_set: [dbnamespace, dbcluster, dbcluster_type, dbinstance, dbinstance_type, disk]
+              aggregation_type: sum
+        - include: alloydb_omni_node_storage_write_bytes_count_total
+          action: insert
+          new_name: alloydb_omni_node_storage_write_bytes_count_total_per_dbcluster_sum
+          operations:
+            - action: aggregate_labels
+              label_set: [dbnamespace, dbcluster, dbcluster_type, disk]
+              aggregation_type: sum
+        - include: alloydb_omni_node_network_received_bytes_count_total
+          action: insert
+          new_name: alloydb_omni_node_network_received_bytes_count_total_per_dbinstance_sum
+          operations:
+            - action: aggregate_labels
+              label_set: [dbnamespace, dbcluster, dbcluster_type, dbinstance, dbinstance_type]
+              aggregation_type: sum
+        - include: alloydb_omni_node_network_received_bytes_count_total
+          action: insert
+          new_name: alloydb_omni_node_network_received_bytes_count_total_per_dbcluster_sum
+          operations:
+            - action: aggregate_labels
+              label_set: [dbnamespace, dbcluster, dbcluster_type]
+              aggregation_type: sum
+        - include: alloydb_omni_node_network_sent_bytes_count_total
+          action: insert
+          new_name: alloydb_omni_node_network_sent_bytes_count_total_per_dbinstance_sum
+          operations:
+            - action: aggregate_labels
+              label_set: [dbnamespace, dbcluster, dbcluster_type, dbinstance, dbinstance_type]
+              aggregation_type: sum
+        - include: alloydb_omni_node_network_sent_bytes_count_total
+          action: insert
+          new_name: alloydb_omni_node_network_sent_bytes_count_total_per_dbcluster_sum
+          operations:
+            - action: aggregate_labels
+              label_set: [dbnamespace, dbcluster, dbcluster_type]
+              aggregation_type: sum
+        - include: alloydb_omni_database_postgresql_up
+          action: insert
+          new_name: alloydb_omni_database_postgresql_up_per_dbinstance_sum
+          operations:
+            - action: aggregate_labels
+              label_set: [dbnamespace, dbcluster, dbcluster_type, dbinstance, dbinstance_type]
+              aggregation_type: sum
+        - include: alloydb_omni_database_postgresql_up
+          action: insert
+          new_name: alloydb_omni_database_postgresql_up_per_dbcluster_sum
+          operations:
+            - action: aggregate_labels
+              label_set: [dbnamespace, dbcluster, dbcluster_type]
+              aggregation_type: sum
+        - include: alloydb_omni_database_postgresql_up
+          action: insert
+          new_name: alloydb_omni_database_postgresql_up_per_dbinstance_min
+          operations:
+            - action: aggregate_labels
+              label_set: [dbnamespace, dbcluster, dbcluster_type, dbinstance, dbinstance_type]
+              aggregation_type: min
+        - include: alloydb_omni_database_postgresql_up
+          action: insert
+          new_name: alloydb_omni_database_postgresql_up_per_dbcluster_min
+          operations:
+            - action: aggregate_labels
+              label_set: [dbnamespace, dbcluster, dbcluster_type]
+              aggregation_type: min
+        - include: alloydb_omni_database_postgresql_uptime_second
+          action: insert
+          new_name: alloydb_omni_database_postgresql_uptime_second_per_dbinstance_min
+          operations:
+            - action: aggregate_labels
+              label_set: [dbnamespace, dbcluster, dbcluster_type, dbinstance, dbinstance_type]
+              aggregation_type: min
+        - include: alloydb_omni_database_postgresql_uptime_second
+          action: insert
+          new_name: alloydb_omni_database_postgresql_uptime_second_per_dbcluster_min
+          operations:
+            - action: aggregate_labels
+              label_set: [dbnamespace, dbcluster, dbcluster_type]
+              aggregation_type: min
+        - include: alloydb_omni_database_postgresql_uptime_second
+          action: insert
+          new_name: alloydb_omni_database_postgresql_uptime_second_per_dbinstance_max
+          operations:
+            - action: aggregate_labels
+              label_set: [dbnamespace, dbcluster, dbcluster_type, dbinstance, dbinstance_type]
+              aggregation_type: max
+        - include: alloydb_omni_database_postgresql_uptime_second
+          action: insert
+          new_name: alloydb_omni_database_postgresql_uptime_second_per_dbcluster_max
+          operations:
+            - action: aggregate_labels
+              label_set: [dbnamespace, dbcluster, dbcluster_type]
+              aggregation_type: max
+        - include: alloydb_omni_instance_postgresql_version
+          action: insert
+          new_name: alloydb_omni_instance_postgresql_version_per_dbinstance_max
+          operations:
+            - action: aggregate_labels
+              label_set: [dbnamespace, dbcluster, dbcluster_type, dbinstance, dbinstance_type]
+              aggregation_type: max
+        - include: alloydb_omni_instance_postgresql_version
+          action: insert
+          new_name: alloydb_omni_instance_postgresql_version_per_dbcluster_max
+          operations:
+            - action: aggregate_labels
+              label_set: [dbnamespace, dbcluster, dbcluster_type]
+              aggregation_type: max
+        - include: alloydb_omni_database_postgresql_max_connections
+          action: insert
+          new_name: alloydb_omni_database_postgresql_max_connections_per_dbinstance_max
+          operations:
+            - action: aggregate_labels
+              label_set: [dbnamespace, dbcluster, dbcluster_type, dbinstance, dbinstance_type]
+              aggregation_type: max
+        - include: alloydb_omni_database_postgresql_max_connections
+          action: insert
+          new_name: alloydb_omni_database_postgresql_max_connections_per_dbcluster_max
+          operations:
+            - action: aggregate_labels
+              label_set: [dbnamespace, dbcluster, dbcluster_type]
+              aggregation_type: max
+        - include: alloydb_omni_database_postgresql_max_connections
+          action: insert
+          new_name: alloydb_omni_database_postgresql_max_connections_per_dbinstance_sum
+          operations:
+            - action: aggregate_labels
+              label_set: [dbnamespace, dbcluster, dbcluster_type, dbinstance, dbinstance_type]
+              aggregation_type: sum
+        - include: alloydb_omni_database_postgresql_max_connections
+          action: insert
+          new_name: alloydb_omni_database_postgresql_max_connections_per_dbcluster_sum
+          operations:
+            - action: aggregate_labels
+              label_set: [dbnamespace, dbcluster, dbcluster_type]
+              aggregation_type: sum
+        - include: alloydb_omni_database_postgresql_backends
+          action: insert
+          new_name: alloydb_omni_database_postgresql_backends_per_dbinstance_sum
+          operations:
+            - action: aggregate_labels
+              label_set: [dbnamespace, dbcluster, dbcluster_type, dbinstance, dbinstance_type]
+              aggregation_type: sum
+        - include: alloydb_omni_database_postgresql_backends
+          action: insert
+          new_name: alloydb_omni_database_postgresql_backends_per_dbcluster_sum
+          operations:
+            - action: aggregate_labels
+              label_set: [dbnamespace, dbcluster, dbcluster_type]
+              aggregation_type: sum
+        - include: alloydb_omni_database_postgresql_backends
+          action: insert
+          new_name: alloydb_omni_database_postgresql_backends_per_dbinstance_max
+          operations:
+            - action: aggregate_labels
+              label_set: [dbnamespace, dbcluster, dbcluster_type, dbinstance, dbinstance_type]
+              aggregation_type: max
+        - include: alloydb_omni_database_postgresql_backends
+          action: insert
+          new_name: alloydb_omni_database_postgresql_backends_per_dbcluster_max
+          operations:
+            - action: aggregate_labels
+              label_set: [dbnamespace, dbcluster, dbcluster_type]
+              aggregation_type: max
+        - include: alloydb_omni_database_postgresql_backends
+          action: insert
+          new_name: alloydb_omni_database_postgresql_backends_per_dbinstance_mean
+          operations:
+            - action: aggregate_labels
+              label_set: [dbnamespace, dbcluster, dbcluster_type, dbinstance, dbinstance_type]
+              aggregation_type: mean
+        - include: alloydb_omni_database_postgresql_backends
+          action: insert
+          new_name: alloydb_omni_database_postgresql_backends_per_dbcluster_mean
+          operations:
+            - action: aggregate_labels
+              label_set: [dbnamespace, dbcluster, dbcluster_type]
+              aggregation_type: mean
+        - include: alloydb_omni_database_postgresql_backends_for_top_databases
+          action: insert
+          new_name: alloydb_omni_database_postgresql_backends_for_top_databases_per_dbinstance_sum
+          operations:
+            - action: aggregate_labels
+              label_set: [dbnamespace, dbcluster, dbcluster_type, dbinstance, dbinstance_type, database]
+              aggregation_type: sum
+        - include: alloydb_omni_database_postgresql_backends_for_top_databases
+          action: insert
+          new_name: alloydb_omni_database_postgresql_backends_for_top_databases_per_dbcluster_sum
+          operations:
+            - action: aggregate_labels
+              label_set: [dbnamespace, dbcluster, dbcluster_type, database]
+              aggregation_type: sum
+        - include: alloydb_omni_database_postgresql_backends_for_top_databases
+          action: insert
+          new_name: alloydb_omni_database_postgresql_backends_for_top_databases_per_dbinstance_mean
+          operations:
+            - action: aggregate_labels
+              label_set: [dbnamespace, dbcluster, dbcluster_type, dbinstance, dbinstance_type, database]
+              aggregation_type: mean
+        - include: alloydb_omni_database_postgresql_backends_for_top_databases
+          action: insert
+          new_name: alloydb_omni_database_postgresql_backends_for_top_databases_per_dbcluster_mean
+          operations:
+            - action: aggregate_labels
+              label_set: [dbnamespace, dbcluster, dbcluster_type, database]
+              aggregation_type: mean
+        - include: alloydb_omni_instance_postgresql_backends_by_state
+          action: insert
+          new_name: alloydb_omni_instance_postgresql_backends_by_state_per_dbinstance_sum
+          operations:
+            - action: aggregate_labels
+              label_set: [dbnamespace, dbcluster, dbcluster_type, dbinstance, dbinstance_type, state]
+              aggregation_type: sum
+        - include: alloydb_omni_instance_postgresql_backends_by_state
+          action: insert
+          new_name: alloydb_omni_instance_postgresql_backends_by_state_per_dbcluster_sum
+          operations:
+            - action: aggregate_labels
+              label_set: [dbnamespace, dbcluster, dbcluster_type, state]
+              aggregation_type: sum
+        - include: alloydb_omni_instance_postgresql_backends_by_state
+          action: insert
+          new_name: alloydb_omni_instance_postgresql_backends_by_state_per_dbinstance_mean
+          operations:
+            - action: aggregate_labels
+              label_set: [dbnamespace, dbcluster, dbcluster_type, dbinstance, dbinstance_type, state]
+              aggregation_type: mean
+        - include: alloydb_omni_instance_postgresql_backends_by_state
+          action: insert
+          new_name: alloydb_omni_instance_postgresql_backends_by_state_per_dbcluster_mean
+          operations:
+            - action: aggregate_labels
+              label_set: [dbnamespace, dbcluster, dbcluster_type, state]
+              aggregation_type: mean
+        - include: alloydb_omni_instance_postgresql_backends_for_top_applications
+          action: insert
+          new_name: alloydb_omni_instance_postgresql_backends_for_top_applications_per_dbinstance_sum
+          operations:
+            - action: aggregate_labels
+              label_set: [dbnamespace, dbcluster, dbcluster_type, dbinstance, dbinstance_type, application_name]
+              aggregation_type: sum
+        - include: alloydb_omni_instance_postgresql_backends_for_top_applications
+          action: insert
+          new_name: alloydb_omni_instance_postgresql_backends_for_top_applications_per_dbcluster_sum
+          operations:
+            - action: aggregate_labels
+              label_set: [dbnamespace, dbcluster, dbcluster_type, application_name]
+              aggregation_type: sum
+        - include: alloydb_omni_instance_postgresql_backends_for_top_applications
+          action: insert
+          new_name: alloydb_omni_instance_postgresql_backends_for_top_applications_per_dbinstance_mean
+          operations:
+            - action: aggregate_labels
+              label_set: [dbnamespace, dbcluster, dbcluster_type, dbinstance, dbinstance_type, application_name]
+              aggregation_type: mean
+        - include: alloydb_omni_instance_postgresql_backends_for_top_applications
+          action: insert
+          new_name: alloydb_omni_instance_postgresql_backends_for_top_applications_per_dbcluster_mean
+          operations:
+            - action: aggregate_labels
+              label_set: [dbnamespace, dbcluster, dbcluster_type, application_name]
+              aggregation_type: mean
+        - include: alloydb_omni_instance_postgresql_new_connections_count_total
+          action: insert
+          new_name: alloydb_omni_instance_postgresql_new_connections_count_total_per_dbinstance_sum
+          operations:
+            - action: aggregate_labels
+              label_set: [dbnamespace, dbcluster, dbcluster_type, dbinstance, dbinstance_type]
+              aggregation_type: sum
+        - include: alloydb_omni_instance_postgresql_new_connections_count_total
+          action: insert
+          new_name: alloydb_omni_instance_postgresql_new_connections_count_total_per_dbcluster_sum
+          operations:
+            - action: aggregate_labels
+              label_set: [dbnamespace, dbcluster, dbcluster_type]
+              aggregation_type: sum
+        - include: alloydb_omni_database_postgresql_new_connections_for_top_databases_count_total
+          action: insert
+          new_name: alloydb_omni_database_postgresql_new_connections_for_top_databases_count_total_per_dbinstance_sum
+          operations:
+            - action: aggregate_labels
+              label_set: [dbnamespace, dbcluster, dbcluster_type, dbinstance, dbinstance_type, database]
+              aggregation_type: sum
+        - include: alloydb_omni_database_postgresql_new_connections_for_top_databases_count_total
+          action: insert
+          new_name: alloydb_omni_database_postgresql_new_connections_for_top_databases_count_total_per_dbcluster_sum
+          operations:
+            - action: aggregate_labels
+              label_set: [dbnamespace, dbcluster, dbcluster_type, database]
+              aggregation_type: sum
+        - include: alloydb_omni_memory_postgresql_shared_buffers_byte
+          action: insert
+          new_name: alloydb_omni_memory_postgresql_shared_buffers_byte_per_dbinstance_max
+          operations:
+            - action: aggregate_labels
+              label_set: [dbnamespace, dbcluster, dbcluster_type, dbinstance, dbinstance_type]
+              aggregation_type: max
+        - include: alloydb_omni_memory_postgresql_shared_buffers_byte
+          action: insert
+          new_name: alloydb_omni_memory_postgresql_shared_buffers_byte_per_dbcluster_max
+          operations:
+            - action: aggregate_labels
+              label_set: [dbnamespace, dbcluster, dbcluster_type]
+              aggregation_type: max
+        - include: alloydb_omni_memory_postgresql_shared_buffers_byte
+          action: insert
+          new_name: alloydb_omni_memory_postgresql_shared_buffers_byte_per_dbinstance_min
+          operations:
+            - action: aggregate_labels
+              label_set: [dbnamespace, dbcluster, dbcluster_type, dbinstance, dbinstance_type]
+              aggregation_type: min
+        - include: alloydb_omni_memory_postgresql_shared_buffers_byte
+          action: insert
+          new_name: alloydb_omni_memory_postgresql_shared_buffers_byte_per_dbcluster_min
+          operations:
+            - action: aggregate_labels
+              label_set: [dbnamespace, dbcluster, dbcluster_type]
+              aggregation_type: min
+        - include: alloydb_omni_memory_postgresql_shared_buffers_active_byte
+          action: insert
+          new_name: alloydb_omni_memory_postgresql_shared_buffers_active_byte_per_dbinstance_min
+          operations:
+            - action: aggregate_labels
+              label_set: [dbnamespace, dbcluster, dbcluster_type, dbinstance, dbinstance_type]
+              aggregation_type: min
+        - include: alloydb_omni_memory_postgresql_shared_buffers_active_byte
+          action: insert
+          new_name: alloydb_omni_memory_postgresql_shared_buffers_active_byte_per_dbcluster_min
+          operations:
+            - action: aggregate_labels
+              label_set: [dbnamespace, dbcluster, dbcluster_type]
+              aggregation_type: min
+        - include: alloydb_omni_memory_postgresql_shared_buffers_active_byte
+          action: insert
+          new_name: alloydb_omni_memory_postgresql_shared_buffers_active_byte_per_dbinstance_max
+          operations:
+            - action: aggregate_labels
+              label_set: [dbnamespace, dbcluster, dbcluster_type, dbinstance, dbinstance_type]
+              aggregation_type: max
+        - include: alloydb_omni_memory_postgresql_shared_buffers_active_byte
+          action: insert
+          new_name: alloydb_omni_memory_postgresql_shared_buffers_active_byte_per_dbcluster_max
+          operations:
+            - action: aggregate_labels
+              label_set: [dbnamespace, dbcluster, dbcluster_type]
+              aggregation_type: max
+        - include: alloydb_omni_memory_postgresql_shared_buffers_min_byte
+          action: insert
+          new_name: alloydb_omni_memory_postgresql_shared_buffers_min_byte_per_dbinstance_min
+          operations:
+            - action: aggregate_labels
+              label_set: [dbnamespace, dbcluster, dbcluster_type, dbinstance, dbinstance_type]
+              aggregation_type: min
+        - include: alloydb_omni_memory_postgresql_shared_buffers_min_byte
+          action: insert
+          new_name: alloydb_omni_memory_postgresql_shared_buffers_min_byte_per_dbcluster_min
+          operations:
+            - action: aggregate_labels
+              label_set: [dbnamespace, dbcluster, dbcluster_type]
+              aggregation_type: min
+        - include: alloydb_omni_memory_postgresql_shared_buffers_min_byte
+          action: insert
+          new_name: alloydb_omni_memory_postgresql_shared_buffers_min_byte_per_dbinstance_max
+          operations:
+            - action: aggregate_labels
+              label_set: [dbnamespace, dbcluster, dbcluster_type, dbinstance, dbinstance_type]
+              aggregation_type: max
+        - include: alloydb_omni_memory_postgresql_shared_buffers_min_byte
+          action: insert
+          new_name: alloydb_omni_memory_postgresql_shared_buffers_min_byte_per_dbcluster_max
+          operations:
+            - action: aggregate_labels
+              label_set: [dbnamespace, dbcluster, dbcluster_type]
+              aggregation_type: max
+        - include: alloydb_omni_memory_postgresql_terminated_backends_count_total
+          action: insert
+          new_name: alloydb_omni_memory_postgresql_terminated_backends_count_total_per_dbinstance_sum
+          operations:
+            - action: aggregate_labels
+              label_set: [dbnamespace, dbcluster, dbcluster_type, dbinstance, dbinstance_type]
+              aggregation_type: sum
+        - include: alloydb_omni_memory_postgresql_terminated_backends_count_total
+          action: insert
+          new_name: alloydb_omni_memory_postgresql_terminated_backends_count_total_per_dbcluster_sum
+          operations:
+            - action: aggregate_labels
+              label_set: [dbnamespace, dbcluster, dbcluster_type]
+              aggregation_type: sum
+        - include: alloydb_omni_instance_postgresql_committed_transactions_count_total
+          action: insert
+          new_name: alloydb_omni_instance_postgresql_committed_transactions_count_total_per_dbinstance_sum
+          operations:
+            - action: aggregate_labels
+              label_set: [dbnamespace, dbcluster, dbcluster_type, dbinstance, dbinstance_type]
+              aggregation_type: sum
+        - include: alloydb_omni_instance_postgresql_committed_transactions_count_total
+          action: insert
+          new_name: alloydb_omni_instance_postgresql_committed_transactions_count_total_per_dbcluster_sum
+          operations:
+            - action: aggregate_labels
+              label_set: [dbnamespace, dbcluster, dbcluster_type]
+              aggregation_type: sum
+        - include: alloydb_omni_database_postgresql_committed_transactions_for_top_databases_count_total
+          action: insert
+          new_name: alloydb_omni_database_postgresql_committed_transactions_for_top_databases_count_total_per_dbinstance_sum
+          operations:
+            - action: aggregate_labels
+              label_set: [dbnamespace, dbcluster, dbcluster_type, dbinstance, dbinstance_type, database]
+              aggregation_type: sum
+        - include: alloydb_omni_database_postgresql_committed_transactions_for_top_databases_count_total
+          action: insert
+          new_name: alloydb_omni_database_postgresql_committed_transactions_for_top_databases_count_total_per_dbcluster_sum
+          operations:
+            - action: aggregate_labels
+              label_set: [dbnamespace, dbcluster, dbcluster_type, database]
+              aggregation_type: sum
+        - include: alloydb_omni_instance_postgresql_rolledback_transactions_count_total
+          action: insert
+          new_name: alloydb_omni_instance_postgresql_rolledback_transactions_count_total_per_dbinstance_sum
+          operations:
+            - action: aggregate_labels
+              label_set: [dbnamespace, dbcluster, dbcluster_type, dbinstance, dbinstance_type]
+              aggregation_type: sum
+        - include: alloydb_omni_instance_postgresql_rolledback_transactions_count_total
+          action: insert
+          new_name: alloydb_omni_instance_postgresql_rolledback_transactions_count_total_per_dbcluster_sum
+          operations:
+            - action: aggregate_labels
+              label_set: [dbnamespace, dbcluster, dbcluster_type]
+              aggregation_type: sum
+        - include: alloydb_omni_database_postgresql_rolledback_transactions_for_top_databases_count_total
+          action: insert
+          new_name: alloydb_omni_database_postgresql_rolledback_transactions_for_top_databases_count_total_per_dbinstance_sum
+          operations:
+            - action: aggregate_labels
+              label_set: [dbnamespace, dbcluster, dbcluster_type, dbinstance, dbinstance_type, database]
+              aggregation_type: sum
+        - include: alloydb_omni_database_postgresql_rolledback_transactions_for_top_databases_count_total
+          action: insert
+          new_name: alloydb_omni_database_postgresql_rolledback_transactions_for_top_databases_count_total_per_dbcluster_sum
+          operations:
+            - action: aggregate_labels
+              label_set: [dbnamespace, dbcluster, dbcluster_type, database]
+              aggregation_type: sum
+        - include: alloydb_omni_database_postgresql_statements_executed_count_total
+          action: insert
+          new_name: alloydb_omni_database_postgresql_statements_executed_count_total_per_dbinstance_sum
+          operations:
+            - action: aggregate_labels
+              label_set: [dbnamespace, dbcluster, dbcluster_type, dbinstance, dbinstance_type, database, operation_type]
+              aggregation_type: sum
+        - include: alloydb_omni_database_postgresql_statements_executed_count_total
+          action: insert
+          new_name: alloydb_omni_database_postgresql_statements_executed_count_total_per_dbcluster_sum
+          operations:
+            - action: aggregate_labels
+              label_set: [dbnamespace, dbcluster, dbcluster_type, database, operation_type]
+              aggregation_type: sum
+        - include: alloydb_omni_instance_postgresql_deadlock_count_total
+          action: insert
+          new_name: alloydb_omni_instance_postgresql_deadlock_count_total_per_dbinstance_sum
+          operations:
+            - action: aggregate_labels
+              label_set: [dbnamespace, dbcluster, dbcluster_type, dbinstance, dbinstance_type]
+              aggregation_type: sum
+        - include: alloydb_omni_instance_postgresql_deadlock_count_total
+          action: insert
+          new_name: alloydb_omni_instance_postgresql_deadlock_count_total_per_dbcluster_sum
+          operations:
+            - action: aggregate_labels
+              label_set: [dbnamespace, dbcluster, dbcluster_type]
+              aggregation_type: sum
+        - include: alloydb_omni_database_postgresql_deadlock_for_top_databases_count_total
+          action: insert
+          new_name: alloydb_omni_database_postgresql_deadlock_for_top_databases_count_total_per_dbinstance_sum
+          operations:
+            - action: aggregate_labels
+              label_set: [dbnamespace, dbcluster, dbcluster_type, dbinstance, dbinstance_type, database]
+              aggregation_type: sum
+        - include: alloydb_omni_database_postgresql_deadlock_for_top_databases_count_total
+          action: insert
+          new_name: alloydb_omni_database_postgresql_deadlock_for_top_databases_count_total_per_dbcluster_sum
+          operations:
+            - action: aggregate_labels
+              label_set: [dbnamespace, dbcluster, dbcluster_type, database]
+              aggregation_type: sum
+        - include: alloydb_omni_database_postgresql_size_byte
+          action: insert
+          new_name: alloydb_omni_database_postgresql_size_byte_per_dbinstance_max
+          operations:
+            - action: aggregate_labels
+              label_set: [dbnamespace, dbcluster, dbcluster_type, dbinstance, dbinstance_type, database]
+              aggregation_type: max
+        - include: alloydb_omni_database_postgresql_size_byte
+          action: insert
+          new_name: alloydb_omni_database_postgresql_size_byte_per_dbcluster_max
+          operations:
+            - action: aggregate_labels
+              label_set: [dbnamespace, dbcluster, dbcluster_type, database]
+              aggregation_type: max
+        - include: alloydb_omni_database_postgresql_tuples
+          action: insert
+          new_name: alloydb_omni_database_postgresql_tuples_per_dbinstance_max
+          operations:
+            - action: aggregate_labels
+              label_set: [dbnamespace, dbcluster, dbcluster_type, dbinstance, dbinstance_type, database, state]
+              aggregation_type: max
+        - include: alloydb_omni_database_postgresql_tuples
+          action: insert
+          new_name: alloydb_omni_database_postgresql_tuples_per_dbcluster_max
+          operations:
+            - action: aggregate_labels
+              label_set: [dbnamespace, dbcluster, dbcluster_type, database, state]
+              aggregation_type: max
+        - include: alloydb_omni_instance_postgresql_tuples_returned_count_total
+          action: insert
+          new_name: alloydb_omni_instance_postgresql_tuples_returned_count_total_per_dbinstance_sum
+          operations:
+            - action: aggregate_labels
+              label_set: [dbnamespace, dbcluster, dbcluster_type, dbinstance, dbinstance_type]
+              aggregation_type: sum
+        - include: alloydb_omni_instance_postgresql_tuples_returned_count_total
+          action: insert
+          new_name: alloydb_omni_instance_postgresql_tuples_returned_count_total_per_dbcluster_sum
+          operations:
+            - action: aggregate_labels
+              label_set: [dbnamespace, dbcluster, dbcluster_type]
+              aggregation_type: sum
+        - include: alloydb_omni_database_postgresql_tuples_returned_for_top_databases_count_total
+          action: insert
+          new_name: alloydb_omni_database_postgresql_tuples_returned_for_top_databases_count_total_per_dbinstance_sum
+          operations:
+            - action: aggregate_labels
+              label_set: [dbnamespace, dbcluster, dbcluster_type, dbinstance, dbinstance_type, database]
+              aggregation_type: sum
+        - include: alloydb_omni_database_postgresql_tuples_returned_for_top_databases_count_total
+          action: insert
+          new_name: alloydb_omni_database_postgresql_tuples_returned_for_top_databases_count_total_per_dbcluster_sum
+          operations:
+            - action: aggregate_labels
+              label_set: [dbnamespace, dbcluster, dbcluster_type, database]
+              aggregation_type: sum
+        - include: alloydb_omni_instance_postgresql_tuples_fetched_count_total
+          action: insert
+          new_name: alloydb_omni_instance_postgresql_tuples_fetched_count_total_per_dbinstance_sum
+          operations:
+            - action: aggregate_labels
+              label_set: [dbnamespace, dbcluster, dbcluster_type, dbinstance, dbinstance_type]
+              aggregation_type: sum
+        - include: alloydb_omni_instance_postgresql_tuples_fetched_count_total
+          action: insert
+          new_name: alloydb_omni_instance_postgresql_tuples_fetched_count_total_per_dbcluster_sum
+          operations:
+            - action: aggregate_labels
+              label_set: [dbnamespace, dbcluster, dbcluster_type]
+              aggregation_type: sum
+        - include: alloydb_omni_database_postgresql_tuples_fetched_for_top_databases_count_total
+          action: insert
+          new_name: alloydb_omni_database_postgresql_tuples_fetched_for_top_databases_count_total_per_dbinstance_sum
+          operations:
+            - action: aggregate_labels
+              label_set: [dbnamespace, dbcluster, dbcluster_type, dbinstance, dbinstance_type, database]
+              aggregation_type: sum
+        - include: alloydb_omni_database_postgresql_tuples_fetched_for_top_databases_count_total
+          action: insert
+          new_name: alloydb_omni_database_postgresql_tuples_fetched_for_top_databases_count_total_per_dbcluster_sum
+          operations:
+            - action: aggregate_labels
+              label_set: [dbnamespace, dbcluster, dbcluster_type, database]
+              aggregation_type: sum
+        - include: alloydb_omni_instance_postgresql_tuples_inserted_count_total
+          action: insert
+          new_name: alloydb_omni_instance_postgresql_tuples_inserted_count_total_per_dbinstance_sum
+          operations:
+            - action: aggregate_labels
+              label_set: [dbnamespace, dbcluster, dbcluster_type, dbinstance, dbinstance_type]
+              aggregation_type: sum
+        - include: alloydb_omni_instance_postgresql_tuples_inserted_count_total
+          action: insert
+          new_name: alloydb_omni_instance_postgresql_tuples_inserted_count_total_per_dbcluster_sum
+          operations:
+            - action: aggregate_labels
+              label_set: [dbnamespace, dbcluster, dbcluster_type]
+              aggregation_type: sum
+        - include: alloydb_omni_database_postgresql_tuples_inserted_for_top_databases_count_total
+          action: insert
+          new_name: alloydb_omni_database_postgresql_tuples_inserted_for_top_databases_count_total_per_dbinstance_sum
+          operations:
+            - action: aggregate_labels
+              label_set: [dbnamespace, dbcluster, dbcluster_type, dbinstance, dbinstance_type, database]
+              aggregation_type: sum
+        - include: alloydb_omni_database_postgresql_tuples_inserted_for_top_databases_count_total
+          action: insert
+          new_name: alloydb_omni_database_postgresql_tuples_inserted_for_top_databases_count_total_per_dbcluster_sum
+          operations:
+            - action: aggregate_labels
+              label_set: [dbnamespace, dbcluster, dbcluster_type, database]
+              aggregation_type: sum
+        - include: alloydb_omni_instance_postgresql_tuples_updated_count_total
+          action: insert
+          new_name: alloydb_omni_instance_postgresql_tuples_updated_count_total_per_dbinstance_sum
+          operations:
+            - action: aggregate_labels
+              label_set: [dbnamespace, dbcluster, dbcluster_type, dbinstance, dbinstance_type]
+              aggregation_type: sum
+        - include: alloydb_omni_instance_postgresql_tuples_updated_count_total
+          action: insert
+          new_name: alloydb_omni_instance_postgresql_tuples_updated_count_total_per_dbcluster_sum
+          operations:
+            - action: aggregate_labels
+              label_set: [dbnamespace, dbcluster, dbcluster_type]
+              aggregation_type: sum
+        - include: alloydb_omni_database_postgresql_tuples_updated_for_top_databases_count_total
+          action: insert
+          new_name: alloydb_omni_database_postgresql_tuples_updated_for_top_databases_count_total_per_dbinstance_sum
+          operations:
+            - action: aggregate_labels
+              label_set: [dbnamespace, dbcluster, dbcluster_type, dbinstance, dbinstance_type, database]
+              aggregation_type: sum
+        - include: alloydb_omni_database_postgresql_tuples_updated_for_top_databases_count_total
+          action: insert
+          new_name: alloydb_omni_database_postgresql_tuples_updated_for_top_databases_count_total_per_dbcluster_sum
+          operations:
+            - action: aggregate_labels
+              label_set: [dbnamespace, dbcluster, dbcluster_type, database]
+              aggregation_type: sum
+        - include: alloydb_omni_instance_postgresql_tuples_deleted_count_total
+          action: insert
+          new_name: alloydb_omni_instance_postgresql_tuples_deleted_count_total_per_dbinstance_sum
+          operations:
+            - action: aggregate_labels
+              label_set: [dbnamespace, dbcluster, dbcluster_type, dbinstance, dbinstance_type]
+              aggregation_type: sum
+        - include: alloydb_omni_instance_postgresql_tuples_deleted_count_total
+          action: insert
+          new_name: alloydb_omni_instance_postgresql_tuples_deleted_count_total_per_dbcluster_sum
+          operations:
+            - action: aggregate_labels
+              label_set: [dbnamespace, dbcluster, dbcluster_type]
+              aggregation_type: sum
+        - include: alloydb_omni_database_postgresql_tuples_deleted_for_top_databases_count_total
+          action: insert
+          new_name: alloydb_omni_database_postgresql_tuples_deleted_for_top_databases_count_total_per_dbinstance_sum
+          operations:
+            - action: aggregate_labels
+              label_set: [dbnamespace, dbcluster, dbcluster_type, dbinstance, dbinstance_type, database]
+              aggregation_type: sum
+        - include: alloydb_omni_database_postgresql_tuples_deleted_for_top_databases_count_total
+          action: insert
+          new_name: alloydb_omni_database_postgresql_tuples_deleted_for_top_databases_count_total_per_dbcluster_sum
+          operations:
+            - action: aggregate_labels
+              label_set: [dbnamespace, dbcluster, dbcluster_type, database]
+              aggregation_type: sum
+        - include: alloydb_omni_instance_postgresql_blks_read_count_total
+          action: insert
+          new_name: alloydb_omni_instance_postgresql_blks_read_count_total_per_dbinstance_sum
+          operations:
+            - action: aggregate_labels
+              label_set: [dbnamespace, dbcluster, dbcluster_type, dbinstance, dbinstance_type]
+              aggregation_type: sum
+        - include: alloydb_omni_instance_postgresql_blks_read_count_total
+          action: insert
+          new_name: alloydb_omni_instance_postgresql_blks_read_count_total_per_dbcluster_sum
+          operations:
+            - action: aggregate_labels
+              label_set: [dbnamespace, dbcluster, dbcluster_type]
+              aggregation_type: sum
+        - include: alloydb_omni_database_postgresql_blks_read_for_top_databases_count_total
+          action: insert
+          new_name: alloydb_omni_database_postgresql_blks_read_for_top_databases_count_total_per_dbinstance_sum
+          operations:
+            - action: aggregate_labels
+              label_set: [dbnamespace, dbcluster, dbcluster_type, dbinstance, dbinstance_type, database]
+              aggregation_type: sum
+        - include: alloydb_omni_database_postgresql_blks_read_for_top_databases_count_total
+          action: insert
+          new_name: alloydb_omni_database_postgresql_blks_read_for_top_databases_count_total_per_dbcluster_sum
+          operations:
+            - action: aggregate_labels
+              label_set: [dbnamespace, dbcluster, dbcluster_type, database]
+              aggregation_type: sum
+        - include: alloydb_omni_instance_postgresql_blks_hit_count_total
+          action: insert
+          new_name: alloydb_omni_instance_postgresql_blks_hit_count_total_per_dbinstance_sum
+          operations:
+            - action: aggregate_labels
+              label_set: [dbnamespace, dbcluster, dbcluster_type, dbinstance, dbinstance_type]
+              aggregation_type: sum
+        - include: alloydb_omni_instance_postgresql_blks_hit_count_total
+          action: insert
+          new_name: alloydb_omni_instance_postgresql_blks_hit_count_total_per_dbcluster_sum
+          operations:
+            - action: aggregate_labels
+              label_set: [dbnamespace, dbcluster, dbcluster_type]
+              aggregation_type: sum
+        - include: alloydb_omni_database_postgresql_blks_hit_for_top_databases_count_total
+          action: insert
+          new_name: alloydb_omni_database_postgresql_blks_hit_for_top_databases_count_total_per_dbinstance_sum
+          operations:
+            - action: aggregate_labels
+              label_set: [dbnamespace, dbcluster, dbcluster_type, dbinstance, dbinstance_type, database]
+              aggregation_type: sum
+        - include: alloydb_omni_database_postgresql_blks_hit_for_top_databases_count_total
+          action: insert
+          new_name: alloydb_omni_database_postgresql_blks_hit_for_top_databases_count_total_per_dbcluster_sum
+          operations:
+            - action: aggregate_labels
+              label_set: [dbnamespace, dbcluster, dbcluster_type, database]
+              aggregation_type: sum
+        - include: alloydb_omni_database_postgresql_chill_cache_num_hits_total
+          action: insert
+          new_name: alloydb_omni_database_postgresql_chill_cache_num_hits_total_per_dbinstance_sum
+          operations:
+            - action: aggregate_labels
+              label_set: [dbnamespace, dbcluster, dbcluster_type, dbinstance, dbinstance_type]
+              aggregation_type: sum
+        - include: alloydb_omni_database_postgresql_chill_cache_num_hits_total
+          action: insert
+          new_name: alloydb_omni_database_postgresql_chill_cache_num_hits_total_per_dbcluster_sum
+          operations:
+            - action: aggregate_labels
+              label_set: [dbnamespace, dbcluster, dbcluster_type]
+              aggregation_type: sum
+        - include: alloydb_omni_database_postgresql_chill_cache_get_entry_calls_total
+          action: insert
+          new_name: alloydb_omni_database_postgresql_chill_cache_get_entry_calls_total_per_dbinstance_sum
+          operations:
+            - action: aggregate_labels
+              label_set: [dbnamespace, dbcluster, dbcluster_type, dbinstance, dbinstance_type]
+              aggregation_type: sum
+        - include: alloydb_omni_database_postgresql_chill_cache_get_entry_calls_total
+          action: insert
+          new_name: alloydb_omni_database_postgresql_chill_cache_get_entry_calls_total_per_dbcluster_sum
+          operations:
+            - action: aggregate_labels
+              label_set: [dbnamespace, dbcluster, dbcluster_type]
+              aggregation_type: sum
+        - include: alloydb_omni_instance_postgresql_temp_bytes_written_count_total
+          action: insert
+          new_name: alloydb_omni_instance_postgresql_temp_bytes_written_count_total_per_dbinstance_sum
+          operations:
+            - action: aggregate_labels
+              label_set: [dbnamespace, dbcluster, dbcluster_type, dbinstance, dbinstance_type]
+              aggregation_type: sum
+        - include: alloydb_omni_instance_postgresql_temp_bytes_written_count_total
+          action: insert
+          new_name: alloydb_omni_instance_postgresql_temp_bytes_written_count_total_per_dbcluster_sum
+          operations:
+            - action: aggregate_labels
+              label_set: [dbnamespace, dbcluster, dbcluster_type]
+              aggregation_type: sum
+        - include: alloydb_omni_database_postgresql_temp_bytes_written_for_top_databases_count_total
+          action: insert
+          new_name: alloydb_omni_database_postgresql_temp_bytes_written_for_top_databases_count_total_per_dbinstance_sum
+          operations:
+            - action: aggregate_labels
+              label_set: [dbnamespace, dbcluster, dbcluster_type, dbinstance, dbinstance_type, database]
+              aggregation_type: sum
+        - include: alloydb_omni_database_postgresql_temp_bytes_written_for_top_databases_count_total
+          action: insert
+          new_name: alloydb_omni_database_postgresql_temp_bytes_written_for_top_databases_count_total_per_dbcluster_sum
+          operations:
+            - action: aggregate_labels
+              label_set: [dbnamespace, dbcluster, dbcluster_type, database]
+              aggregation_type: sum
+        - include: alloydb_omni_instance_postgresql_temp_files_written_count_total
+          action: insert
+          new_name: alloydb_omni_instance_postgresql_temp_files_written_count_total_per_dbinstance_sum
+          operations:
+            - action: aggregate_labels
+              label_set: [dbnamespace, dbcluster, dbcluster_type, dbinstance, dbinstance_type]
+              aggregation_type: sum
+        - include: alloydb_omni_instance_postgresql_temp_files_written_count_total
+          action: insert
+          new_name: alloydb_omni_instance_postgresql_temp_files_written_count_total_per_dbcluster_sum
+          operations:
+            - action: aggregate_labels
+              label_set: [dbnamespace, dbcluster, dbcluster_type]
+              aggregation_type: sum
+        - include: alloydb_omni_database_postgresql_temp_files_written_for_top_databases_count_total
+          action: insert
+          new_name: alloydb_omni_database_postgresql_temp_files_written_for_top_databases_count_total_per_dbinstance_sum
+          operations:
+            - action: aggregate_labels
+              label_set: [dbnamespace, dbcluster, dbcluster_type, dbinstance, dbinstance_type, database]
+              aggregation_type: sum
+        - include: alloydb_omni_database_postgresql_temp_files_written_for_top_databases_count_total
+          action: insert
+          new_name: alloydb_omni_database_postgresql_temp_files_written_for_top_databases_count_total_per_dbcluster_sum
+          operations:
+            - action: aggregate_labels
+              label_set: [dbnamespace, dbcluster, dbcluster_type, database]
+              aggregation_type: sum
+        - include: alloydb_omni_database_postgresql_vacuum_oldest_transaction_age
+          action: insert
+          new_name: alloydb_omni_database_postgresql_vacuum_oldest_transaction_age_per_dbinstance_max
+          operations:
+            - action: aggregate_labels
+              label_set: [dbnamespace, dbcluster, dbcluster_type, dbinstance, dbinstance_type, type]
+              aggregation_type: max
+        - include: alloydb_omni_database_postgresql_vacuum_oldest_transaction_age
+          action: insert
+          new_name: alloydb_omni_database_postgresql_vacuum_oldest_transaction_age_per_dbcluster_max
+          operations:
+            - action: aggregate_labels
+              label_set: [dbnamespace, dbcluster, dbcluster_type, type]
+              aggregation_type: max
+        - include: alloydb_omni_database_postgresql_vacuum_transaction_id_utilization_percentage
+          action: insert
+          new_name: alloydb_omni_database_postgresql_vacuum_transaction_id_utilization_percentage_per_dbinstance_max
+          operations:
+            - action: aggregate_labels
+              label_set: [dbnamespace, dbcluster, dbcluster_type, dbinstance, dbinstance_type]
+              aggregation_type: max
+        - include: alloydb_omni_database_postgresql_vacuum_transaction_id_utilization_percentage
+          action: insert
+          new_name: alloydb_omni_database_postgresql_vacuum_transaction_id_utilization_percentage_per_dbcluster_max
+          operations:
+            - action: aggregate_labels
+              label_set: [dbnamespace, dbcluster, dbcluster_type]
+              aggregation_type: max
+        - include: alloydb_omni_instance_postgresql_replication_write_lag_ms
+          action: insert
+          new_name: alloydb_omni_instance_postgresql_replication_write_lag_ms_per_dbinstance_max
+          operations:
+            - action: aggregate_labels
+              label_set: [dbnamespace, dbcluster, dbcluster_type, dbinstance, dbinstance_type]
+              aggregation_type: max
+        - include: alloydb_omni_instance_postgresql_replication_write_lag_ms
+          action: insert
+          new_name: alloydb_omni_instance_postgresql_replication_write_lag_ms_per_dbcluster_max
+          operations:
+            - action: aggregate_labels
+              label_set: [dbnamespace, dbcluster, dbcluster_type]
+              aggregation_type: max
+        - include: alloydb_omni_instance_postgresql_replication_flush_lag_ms
+          action: insert
+          new_name: alloydb_omni_instance_postgresql_replication_flush_lag_ms_per_dbinstance_max
+          operations:
+            - action: aggregate_labels
+              label_set: [dbnamespace, dbcluster, dbcluster_type, dbinstance, dbinstance_type]
+              aggregation_type: max
+        - include: alloydb_omni_instance_postgresql_replication_flush_lag_ms
+          action: insert
+          new_name: alloydb_omni_instance_postgresql_replication_flush_lag_ms_per_dbcluster_max
+          operations:
+            - action: aggregate_labels
+              label_set: [dbnamespace, dbcluster, dbcluster_type]
+              aggregation_type: max
+        - include: alloydb_omni_instance_postgresql_replication_replay_lag_ms
+          action: insert
+          new_name: alloydb_omni_instance_postgresql_replication_replay_lag_ms_per_dbinstance_max
+          operations:
+            - action: aggregate_labels
+              label_set: [dbnamespace, dbcluster, dbcluster_type, dbinstance, dbinstance_type]
+              aggregation_type: max
+        - include: alloydb_omni_instance_postgresql_replication_replay_lag_ms
+          action: insert
+          new_name: alloydb_omni_instance_postgresql_replication_replay_lag_ms_per_dbcluster_max
+          operations:
+            - action: aggregate_labels
+              label_set: [dbnamespace, dbcluster, dbcluster_type]
+              aggregation_type: max
+        - include: alloydb_omni_instance_postgresql_replication_state
+          action: insert
+          new_name: alloydb_omni_instance_postgresql_replication_state_per_dbinstance_sum
+          operations:
+            - action: aggregate_labels
+              label_set: [dbnamespace, dbcluster, dbcluster_type, dbinstance, dbinstance_type, state]
+              aggregation_type: sum
+        - include: alloydb_omni_instance_postgresql_replication_state
+          action: insert
+          new_name: alloydb_omni_instance_postgresql_replication_state_per_dbcluster_sum
+          operations:
+            - action: aggregate_labels
+              label_set: [dbnamespace, dbcluster, dbcluster_type, state]
+              aggregation_type: sum
+        - include: alloydb_omni_instance_postgresql_wait_count_total
+          action: insert
+          new_name: alloydb_omni_instance_postgresql_wait_count_total_per_dbinstance_sum
+          operations:
+            - action: aggregate_labels
+              label_set: [dbnamespace, dbcluster, dbcluster_type, dbinstance, dbinstance_type, wait_event_type, wait_event_name]
+              aggregation_type: sum
+        - include: alloydb_omni_instance_postgresql_wait_count_total
+          action: insert
+          new_name: alloydb_omni_instance_postgresql_wait_count_total_per_dbcluster_sum
+          operations:
+            - action: aggregate_labels
+              label_set: [dbnamespace, dbcluster, dbcluster_type, wait_event_type, wait_event_name]
+              aggregation_type: sum
+        - include: alloydb_omni_instance_postgresql_wait_time_us_total
+          action: insert
+          new_name: alloydb_omni_instance_postgresql_wait_time_us_total_per_dbinstance_sum
+          operations:
+            - action: aggregate_labels
+              label_set: [dbnamespace, dbcluster, dbcluster_type, dbinstance, dbinstance_type, wait_event_type, wait_event_name]
+              aggregation_type: sum
+        - include: alloydb_omni_instance_postgresql_wait_time_us_total
+          action: insert
+          new_name: alloydb_omni_instance_postgresql_wait_time_us_total_per_dbcluster_sum
+          operations:
+            - action: aggregate_labels
+              label_set: [dbnamespace, dbcluster, dbcluster_type, wait_event_type, wait_event_name]
+              aggregation_type: sum
+        - include: alloydb_omni_database_postgresql_insights_aggregate_execution_time_us_total
+          action: insert
+          new_name: alloydb_omni_database_postgresql_insights_aggregate_execution_time_us_total_per_dbinstance_sum
+          operations:
+            - action: aggregate_labels
+              label_set: [dbnamespace, dbcluster, dbcluster_type, dbinstance, dbinstance_type, database, user]
+              aggregation_type: sum
+        - include: alloydb_omni_database_postgresql_insights_aggregate_execution_time_us_total
+          action: insert
+          new_name: alloydb_omni_database_postgresql_insights_aggregate_execution_time_us_total_per_dbcluster_sum
+          operations:
+            - action: aggregate_labels
+              label_set: [dbnamespace, dbcluster, dbcluster_type, database, user]
+              aggregation_type: sum
+        - include: alloydb_omni_database_postgresql_insights_aggregate_io_time_us_total
+          action: insert
+          new_name: alloydb_omni_database_postgresql_insights_aggregate_io_time_us_total_per_dbinstance_sum
+          operations:
+            - action: aggregate_labels
+              label_set: [dbnamespace, dbcluster, dbcluster_type, dbinstance, dbinstance_type, database, user]
+              aggregation_type: sum
+        - include: alloydb_omni_database_postgresql_insights_aggregate_io_time_us_total
+          action: insert
+          new_name: alloydb_omni_database_postgresql_insights_aggregate_io_time_us_total_per_dbcluster_sum
+          operations:
+            - action: aggregate_labels
+              label_set: [dbnamespace, dbcluster, dbcluster_type, database, user]
+              aggregation_type: sum
+        - include: alloydb_omni_database_postgresql_insights_aggregate_lock_time_us_total
+          action: insert
+          new_name: alloydb_omni_database_postgresql_insights_aggregate_lock_time_us_total_per_dbinstance_sum
+          operations:
+            - action: aggregate_labels
+              label_set: [dbnamespace, dbcluster, dbcluster_type, dbinstance, dbinstance_type, database, user]
+              aggregation_type: sum
+        - include: alloydb_omni_database_postgresql_insights_aggregate_lock_time_us_total
+          action: insert
+          new_name: alloydb_omni_database_postgresql_insights_aggregate_lock_time_us_total_per_dbcluster_sum
+          operations:
+            - action: aggregate_labels
+              label_set: [dbnamespace, dbcluster, dbcluster_type, database, user]
+              aggregation_type: sum
+        - include: alloydb_omni_database_postgresql_insights_aggregate_row_count_total
+          action: insert
+          new_name: alloydb_omni_database_postgresql_insights_aggregate_row_count_total_per_dbinstance_sum
+          operations:
+            - action: aggregate_labels
+              label_set: [dbnamespace, dbcluster, dbcluster_type, dbinstance, dbinstance_type, database, user]
+              aggregation_type: sum
+        - include: alloydb_omni_database_postgresql_insights_aggregate_row_count_total
+          action: insert
+          new_name: alloydb_omni_database_postgresql_insights_aggregate_row_count_total_per_dbcluster_sum
+          operations:
+            - action: aggregate_labels
+              label_set: [dbnamespace, dbcluster, dbcluster_type, database, user]
+              aggregation_type: sum
+        - include: alloydb_omni_database_postgresql_insights_aggregate_shared_blk_access_count_total
+          action: insert
+          new_name: alloydb_omni_database_postgresql_insights_aggregate_shared_blk_access_count_total_per_dbinstance_sum
+          operations:
+            - action: aggregate_labels
+              label_set: [dbnamespace, dbcluster, dbcluster_type, dbinstance, dbinstance_type, database, user]
+              aggregation_type: sum
+        - include: alloydb_omni_database_postgresql_insights_aggregate_shared_blk_access_count_total
+          action: insert
+          new_name: alloydb_omni_database_postgresql_insights_aggregate_shared_blk_access_count_total_per_dbcluster_sum
+          operations:
+            - action: aggregate_labels
+              label_set: [dbnamespace, dbcluster, dbcluster_type, database, user]
+              aggregation_type: sum
+        - include: alloydb_omni_database_postgresql_insights_perquery_execution_time_us_total
+          action: insert
+          new_name: alloydb_omni_database_postgresql_insights_perquery_execution_time_us_total_per_dbinstance_sum
+          operations:
+            - action: aggregate_labels
+              label_set: [dbnamespace, dbcluster, dbcluster_type, dbinstance, dbinstance_type, database, user, query_hash]
+              aggregation_type: sum
+        - include: alloydb_omni_database_postgresql_insights_perquery_execution_time_us_total
+          action: insert
+          new_name: alloydb_omni_database_postgresql_insights_perquery_execution_time_us_total_per_dbcluster_sum
+          operations:
+            - action: aggregate_labels
+              label_set: [dbnamespace, dbcluster, dbcluster_type, database, user, query_hash]
+              aggregation_type: sum
+        - include: alloydb_omni_database_postgresql_insights_perquery_io_time_us_total
+          action: insert
+          new_name: alloydb_omni_database_postgresql_insights_perquery_io_time_us_total_per_dbinstance_sum
+          operations:
+            - action: aggregate_labels
+              label_set: [dbnamespace, dbcluster, dbcluster_type, dbinstance, dbinstance_type, database, user, query_hash]
+              aggregation_type: sum
+        - include: alloydb_omni_database_postgresql_insights_perquery_io_time_us_total
+          action: insert
+          new_name: alloydb_omni_database_postgresql_insights_perquery_io_time_us_total_per_dbcluster_sum
+          operations:
+            - action: aggregate_labels
+              label_set: [dbnamespace, dbcluster, dbcluster_type, database, user, query_hash]
+              aggregation_type: sum
+        - include: alloydb_omni_database_postgresql_insights_perquery_lock_time_us_total
+          action: insert
+          new_name: alloydb_omni_database_postgresql_insights_perquery_lock_time_us_total_per_dbinstance_sum
+          operations:
+            - action: aggregate_labels
+              label_set: [dbnamespace, dbcluster, dbcluster_type, dbinstance, dbinstance_type, database, user, query_hash]
+              aggregation_type: sum
+        - include: alloydb_omni_database_postgresql_insights_perquery_lock_time_us_total
+          action: insert
+          new_name: alloydb_omni_database_postgresql_insights_perquery_lock_time_us_total_per_dbcluster_sum
+          operations:
+            - action: aggregate_labels
+              label_set: [dbnamespace, dbcluster, dbcluster_type, database, user, query_hash]
+              aggregation_type: sum
+        - include: alloydb_omni_database_postgresql_insights_perquery_row_count_total
+          action: insert
+          new_name: alloydb_omni_database_postgresql_insights_perquery_row_count_total_per_dbinstance_sum
+          operations:
+            - action: aggregate_labels
+              label_set: [dbnamespace, dbcluster, dbcluster_type, dbinstance, dbinstance_type, database, user, query_hash]
+              aggregation_type: sum
+        - include: alloydb_omni_database_postgresql_insights_perquery_row_count_total
+          action: insert
+          new_name: alloydb_omni_database_postgresql_insights_perquery_row_count_total_per_dbcluster_sum
+          operations:
+            - action: aggregate_labels
+              label_set: [dbnamespace, dbcluster, dbcluster_type, database, user, query_hash]
+              aggregation_type: sum
+        - include: alloydb_omni_database_postgresql_insights_perquery_shared_blk_access_count_total
+          action: insert
+          new_name: alloydb_omni_database_postgresql_insights_perquery_shared_blk_access_count_total_per_dbinstance_sum
+          operations:
+            - action: aggregate_labels
+              label_set: [dbnamespace, dbcluster, dbcluster_type, dbinstance, dbinstance_type, database, user, query_hash]
+              aggregation_type: sum
+        - include: alloydb_omni_database_postgresql_insights_perquery_shared_blk_access_count_total
+          action: insert
+          new_name: alloydb_omni_database_postgresql_insights_perquery_shared_blk_access_count_total_per_dbcluster_sum
+          operations:
+            - action: aggregate_labels
+              label_set: [dbnamespace, dbcluster, dbcluster_type, database, user, query_hash]
+              aggregation_type: sum
+        - include: alloydb_omni_database_postgresql_insights_pertag_execution_time_us_total
+          action: insert
+          new_name: alloydb_omni_database_postgresql_insights_pertag_execution_time_us_total_per_dbinstance_sum
+          operations:
+            - action: aggregate_labels
+              label_set: [dbnamespace, dbcluster, dbcluster_type, dbinstance, dbinstance_type, database, user, tag]
+              aggregation_type: sum
+        - include: alloydb_omni_database_postgresql_insights_pertag_execution_time_us_total
+          action: insert
+          new_name: alloydb_omni_database_postgresql_insights_pertag_execution_time_us_total_per_dbcluster_sum
+          operations:
+            - action: aggregate_labels
+              label_set: [dbnamespace, dbcluster, dbcluster_type, database, user, tag]
+              aggregation_type: sum
+        - include: alloydb_omni_database_postgresql_insights_pertag_io_time_us_total
+          action: insert
+          new_name: alloydb_omni_database_postgresql_insights_pertag_io_time_us_total_per_dbinstance_sum
+          operations:
+            - action: aggregate_labels
+              label_set: [dbnamespace, dbcluster, dbcluster_type, dbinstance, dbinstance_type, database, user, tag]
+              aggregation_type: sum
+        - include: alloydb_omni_database_postgresql_insights_pertag_io_time_us_total
+          action: insert
+          new_name: alloydb_omni_database_postgresql_insights_pertag_io_time_us_total_per_dbcluster_sum
+          operations:
+            - action: aggregate_labels
+              label_set: [dbnamespace, dbcluster, dbcluster_type, database, user, tag]
+              aggregation_type: sum
+        - include: alloydb_omni_database_postgresql_insights_pertag_lock_time_us_total
+          action: insert
+          new_name: alloydb_omni_database_postgresql_insights_pertag_lock_time_us_total_per_dbinstance_sum
+          operations:
+            - action: aggregate_labels
+              label_set: [dbnamespace, dbcluster, dbcluster_type, dbinstance, dbinstance_type, database, user, tag]
+              aggregation_type: sum
+        - include: alloydb_omni_database_postgresql_insights_pertag_lock_time_us_total
+          action: insert
+          new_name: alloydb_omni_database_postgresql_insights_pertag_lock_time_us_total_per_dbcluster_sum
+          operations:
+            - action: aggregate_labels
+              label_set: [dbnamespace, dbcluster, dbcluster_type, database, user, tag]
+              aggregation_type: sum
+        - include: alloydb_omni_database_postgresql_insights_pertag_row_count_total
+          action: insert
+          new_name: alloydb_omni_database_postgresql_insights_pertag_row_count_total_per_dbinstance_sum
+          operations:
+            - action: aggregate_labels
+              label_set: [dbnamespace, dbcluster, dbcluster_type, dbinstance, dbinstance_type, database, user, tag]
+              aggregation_type: sum
+        - include: alloydb_omni_database_postgresql_insights_pertag_row_count_total
+          action: insert
+          new_name: alloydb_omni_database_postgresql_insights_pertag_row_count_total_per_dbcluster_sum
+          operations:
+            - action: aggregate_labels
+              label_set: [dbnamespace, dbcluster, dbcluster_type, database, user, tag]
+              aggregation_type: sum
+        - include: alloydb_omni_database_postgresql_insights_pertag_shared_blk_access_count_total
+          action: insert
+          new_name: alloydb_omni_database_postgresql_insights_pertag_shared_blk_access_count_total_per_dbinstance_sum
+          operations:
+            - action: aggregate_labels
+              label_set: [dbnamespace, dbcluster, dbcluster_type, dbinstance, dbinstance_type, database, user, tag]
+              aggregation_type: sum
+        - include: alloydb_omni_database_postgresql_insights_pertag_shared_blk_access_count_total
+          action: insert
+          new_name: alloydb_omni_database_postgresql_insights_pertag_shared_blk_access_count_total_per_dbcluster_sum
+          operations:
+            - action: aggregate_labels
+              label_set: [dbnamespace, dbcluster, dbcluster_type, database, user, tag]
+              aggregation_type: sum
+        - include: alloydb_omni_database_tde_enabled
+          action: insert
+          new_name: alloydb_omni_database_tde_enabled_per_dbinstance_min
+          operations:
+            - action: aggregate_labels
+              label_set: [dbnamespace, dbcluster, dbcluster_type, dbinstance, dbinstance_type]
+              aggregation_type: min
+        - include: alloydb_omni_database_tde_enabled
+          action: insert
+          new_name: alloydb_omni_database_tde_enabled_per_dbcluster_min
+          operations:
+            - action: aggregate_labels
+              label_set: [dbnamespace, dbcluster, dbcluster_type]
+              aggregation_type: min
+        - include: alloydb_omni_database_tde_kek_info
+          action: insert
+          new_name: alloydb_omni_database_tde_kek_info_per_dbinstance_max
+          operations:
+            - action: aggregate_labels
+              label_set: [dbnamespace, dbcluster, dbcluster_type, dbinstance, dbinstance_type, kek_url, kek_version, kek_creation_timestamp]
+              aggregation_type: max
+        - include: alloydb_omni_database_tde_kek_info
+          action: insert
+          new_name: alloydb_omni_database_tde_kek_info_per_dbcluster_max
+          operations:
+            - action: aggregate_labels
+              label_set: [dbnamespace, dbcluster, dbcluster_type, kek_url, kek_version, kek_creation_timestamp]
+              aggregation_type: max
+        - include: alloydb_omni_database_tde_data_blocks_encrypted_count_total
+          action: insert
+          new_name: alloydb_omni_database_tde_data_blocks_encrypted_count_total_per_dbinstance_sum
+          operations:
+            - action: aggregate_labels
+              label_set: [dbnamespace, dbcluster, dbcluster_type, dbinstance, dbinstance_type]
+              aggregation_type: sum
+        - include: alloydb_omni_database_tde_data_blocks_encrypted_count_total
+          action: insert
+          new_name: alloydb_omni_database_tde_data_blocks_encrypted_count_total_per_dbcluster_sum
+          operations:
+            - action: aggregate_labels
+              label_set: [dbnamespace, dbcluster, dbcluster_type]
+              aggregation_type: sum
+        - include: alloydb_omni_database_tde_data_blocks_decrypted_count_total
+          action: insert
+          new_name: alloydb_omni_database_tde_data_blocks_decrypted_count_total_per_dbinstance_sum
+          operations:
+            - action: aggregate_labels
+              label_set: [dbnamespace, dbcluster, dbcluster_type, dbinstance, dbinstance_type]
+              aggregation_type: sum
+        - include: alloydb_omni_database_tde_data_blocks_decrypted_count_total
+          action: insert
+          new_name: alloydb_omni_database_tde_data_blocks_decrypted_count_total_per_dbcluster_sum
+          operations:
+            - action: aggregate_labels
+              label_set: [dbnamespace, dbcluster, dbcluster_type]
+              aggregation_type: sum
+        - include: alloydb_omni_database_tde_wal_blocks_encrypted_count_total
+          action: insert
+          new_name: alloydb_omni_database_tde_wal_blocks_encrypted_count_total_per_dbinstance_sum
+          operations:
+            - action: aggregate_labels
+              label_set: [dbnamespace, dbcluster, dbcluster_type, dbinstance, dbinstance_type]
+              aggregation_type: sum
+        - include: alloydb_omni_database_tde_wal_blocks_encrypted_count_total
+          action: insert
+          new_name: alloydb_omni_database_tde_wal_blocks_encrypted_count_total_per_dbcluster_sum
+          operations:
+            - action: aggregate_labels
+              label_set: [dbnamespace, dbcluster, dbcluster_type]
+              aggregation_type: sum
+        - include: alloydb_omni_database_tde_wal_blocks_decrypted_count_total
+          action: insert
+          new_name: alloydb_omni_database_tde_wal_blocks_decrypted_count_total_per_dbinstance_sum
+          operations:
+            - action: aggregate_labels
+              label_set: [dbnamespace, dbcluster, dbcluster_type, dbinstance, dbinstance_type]
+              aggregation_type: sum
+        - include: alloydb_omni_database_tde_wal_blocks_decrypted_count_total
+          action: insert
+          new_name: alloydb_omni_database_tde_wal_blocks_decrypted_count_total_per_dbcluster_sum
+          operations:
+            - action: aggregate_labels
+              label_set: [dbnamespace, dbcluster, dbcluster_type]
+              aggregation_type: sum
+        - include: alloydb_omni_database_tde_temp_blocks_encrypted_count_total
+          action: insert
+          new_name: alloydb_omni_database_tde_temp_blocks_encrypted_count_total_per_dbinstance_sum
+          operations:
+            - action: aggregate_labels
+              label_set: [dbnamespace, dbcluster, dbcluster_type, dbinstance, dbinstance_type]
+              aggregation_type: sum
+        - include: alloydb_omni_database_tde_temp_blocks_encrypted_count_total
+          action: insert
+          new_name: alloydb_omni_database_tde_temp_blocks_encrypted_count_total_per_dbcluster_sum
+          operations:
+            - action: aggregate_labels
+              label_set: [dbnamespace, dbcluster, dbcluster_type]
+              aggregation_type: sum
+        - include: alloydb_omni_database_tde_temp_blocks_decrypted_count_total
+          action: insert
+          new_name: alloydb_omni_database_tde_temp_blocks_decrypted_count_total_per_dbinstance_sum
+          operations:
+            - action: aggregate_labels
+              label_set: [dbnamespace, dbcluster, dbcluster_type, dbinstance, dbinstance_type]
+              aggregation_type: sum
+        - include: alloydb_omni_database_tde_temp_blocks_decrypted_count_total
+          action: insert
+          new_name: alloydb_omni_database_tde_temp_blocks_decrypted_count_total_per_dbcluster_sum
+          operations:
+            - action: aggregate_labels
+              label_set: [dbnamespace, dbcluster, dbcluster_type]
+              aggregation_type: sum
+        - include: alloydb_omni_database_tde_chill_cache_blocks_encrypted_count_total
+          action: insert
+          new_name: alloydb_omni_database_tde_chill_cache_blocks_encrypted_count_total_per_dbinstance_sum
+          operations:
+            - action: aggregate_labels
+              label_set: [dbnamespace, dbcluster, dbcluster_type, dbinstance, dbinstance_type]
+              aggregation_type: sum
+        - include: alloydb_omni_database_tde_chill_cache_blocks_encrypted_count_total
+          action: insert
+          new_name: alloydb_omni_database_tde_chill_cache_blocks_encrypted_count_total_per_dbcluster_sum
+          operations:
+            - action: aggregate_labels
+              label_set: [dbnamespace, dbcluster, dbcluster_type]
+              aggregation_type: sum
+        - include: alloydb_omni_database_tde_chill_cache_blocks_decrypted_count_total
+          action: insert
+          new_name: alloydb_omni_database_tde_chill_cache_blocks_decrypted_count_total_per_dbinstance_sum
+          operations:
+            - action: aggregate_labels
+              label_set: [dbnamespace, dbcluster, dbcluster_type, dbinstance, dbinstance_type]
+              aggregation_type: sum
+        - include: alloydb_omni_database_tde_chill_cache_blocks_decrypted_count_total
+          action: insert
+          new_name: alloydb_omni_database_tde_chill_cache_blocks_decrypted_count_total_per_dbcluster_sum
+          operations:
+            - action: aggregate_labels
+              label_set: [dbnamespace, dbcluster, dbcluster_type]
+              aggregation_type: sum
+        - include: alloydb_omni_database_tde_ce_cache_ssd_blocks_encrypted_count_total
+          action: insert
+          new_name: alloydb_omni_database_tde_ce_cache_ssd_blocks_encrypted_count_total_per_dbinstance_sum
+          operations:
+            - action: aggregate_labels
+              label_set: [dbnamespace, dbcluster, dbcluster_type, dbinstance, dbinstance_type]
+              aggregation_type: sum
+        - include: alloydb_omni_database_tde_ce_cache_ssd_blocks_encrypted_count_total
+          action: insert
+          new_name: alloydb_omni_database_tde_ce_cache_ssd_blocks_encrypted_count_total_per_dbcluster_sum
+          operations:
+            - action: aggregate_labels
+              label_set: [dbnamespace, dbcluster, dbcluster_type]
+              aggregation_type: sum
+        - include: alloydb_omni_database_tde_ce_cache_ssd_blocks_decrypted_count_total
+          action: insert
+          new_name: alloydb_omni_database_tde_ce_cache_ssd_blocks_decrypted_count_total_per_dbinstance_sum
+          operations:
+            - action: aggregate_labels
+              label_set: [dbnamespace, dbcluster, dbcluster_type, dbinstance, dbinstance_type]
+              aggregation_type: sum
+        - include: alloydb_omni_database_tde_ce_cache_ssd_blocks_decrypted_count_total
+          action: insert
+          new_name: alloydb_omni_database_tde_ce_cache_ssd_blocks_decrypted_count_total_per_dbcluster_sum
+          operations:
+            - action: aggregate_labels
+              label_set: [dbnamespace, dbcluster, dbcluster_type]
+              aggregation_type: sum
+        - include: alloydb_omni_database_tde_data_encryption_time_us_total
+          action: insert
+          new_name: alloydb_omni_database_tde_data_encryption_time_us_total_per_dbinstance_sum
+          operations:
+            - action: aggregate_labels
+              label_set: [dbnamespace, dbcluster, dbcluster_type, dbinstance, dbinstance_type]
+              aggregation_type: sum
+        - include: alloydb_omni_database_tde_data_encryption_time_us_total
+          action: insert
+          new_name: alloydb_omni_database_tde_data_encryption_time_us_total_per_dbcluster_sum
+          operations:
+            - action: aggregate_labels
+              label_set: [dbnamespace, dbcluster, dbcluster_type]
+              aggregation_type: sum
+        - include: alloydb_omni_database_tde_data_decryption_time_us_total
+          action: insert
+          new_name: alloydb_omni_database_tde_data_decryption_time_us_total_per_dbinstance_sum
+          operations:
+            - action: aggregate_labels
+              label_set: [dbnamespace, dbcluster, dbcluster_type, dbinstance, dbinstance_type]
+              aggregation_type: sum
+        - include: alloydb_omni_database_tde_data_decryption_time_us_total
+          action: insert
+          new_name: alloydb_omni_database_tde_data_decryption_time_us_total_per_dbcluster_sum
+          operations:
+            - action: aggregate_labels
+              label_set: [dbnamespace, dbcluster, dbcluster_type]
+              aggregation_type: sum
+        - include: alloydb_omni_database_tde_wal_encryption_time_us_total
+          action: insert
+          new_name: alloydb_omni_database_tde_wal_encryption_time_us_total_per_dbinstance_sum
+          operations:
+            - action: aggregate_labels
+              label_set: [dbnamespace, dbcluster, dbcluster_type, dbinstance, dbinstance_type]
+              aggregation_type: sum
+        - include: alloydb_omni_database_tde_wal_encryption_time_us_total
+          action: insert
+          new_name: alloydb_omni_database_tde_wal_encryption_time_us_total_per_dbcluster_sum
+          operations:
+            - action: aggregate_labels
+              label_set: [dbnamespace, dbcluster, dbcluster_type]
+              aggregation_type: sum
+        - include: alloydb_omni_database_tde_wal_decryption_time_us_total
+          action: insert
+          new_name: alloydb_omni_database_tde_wal_decryption_time_us_total_per_dbinstance_sum
+          operations:
+            - action: aggregate_labels
+              label_set: [dbnamespace, dbcluster, dbcluster_type, dbinstance, dbinstance_type]
+              aggregation_type: sum
+        - include: alloydb_omni_database_tde_wal_decryption_time_us_total
+          action: insert
+          new_name: alloydb_omni_database_tde_wal_decryption_time_us_total_per_dbcluster_sum
+          operations:
+            - action: aggregate_labels
+              label_set: [dbnamespace, dbcluster, dbcluster_type]
+              aggregation_type: sum
+        - include: alloydb_omni_database_tde_temp_encryption_time_us_total
+          action: insert
+          new_name: alloydb_omni_database_tde_temp_encryption_time_us_total_per_dbinstance_sum
+          operations:
+            - action: aggregate_labels
+              label_set: [dbnamespace, dbcluster, dbcluster_type, dbinstance, dbinstance_type]
+              aggregation_type: sum
+        - include: alloydb_omni_database_tde_temp_encryption_time_us_total
+          action: insert
+          new_name: alloydb_omni_database_tde_temp_encryption_time_us_total_per_dbcluster_sum
+          operations:
+            - action: aggregate_labels
+              label_set: [dbnamespace, dbcluster, dbcluster_type]
+              aggregation_type: sum
+        - include: alloydb_omni_database_tde_temp_decryption_time_us_total
+          action: insert
+          new_name: alloydb_omni_database_tde_temp_decryption_time_us_total_per_dbinstance_sum
+          operations:
+            - action: aggregate_labels
+              label_set: [dbnamespace, dbcluster, dbcluster_type, dbinstance, dbinstance_type]
+              aggregation_type: sum
+        - include: alloydb_omni_database_tde_temp_decryption_time_us_total
+          action: insert
+          new_name: alloydb_omni_database_tde_temp_decryption_time_us_total_per_dbcluster_sum
+          operations:
+            - action: aggregate_labels
+              label_set: [dbnamespace, dbcluster, dbcluster_type]
+              aggregation_type: sum
+        - include: alloydb_omni_database_tde_chill_cache_encryption_time_us_total
+          action: insert
+          new_name: alloydb_omni_database_tde_chill_cache_encryption_time_us_total_per_dbinstance_sum
+          operations:
+            - action: aggregate_labels
+              label_set: [dbnamespace, dbcluster, dbcluster_type, dbinstance, dbinstance_type]
+              aggregation_type: sum
+        - include: alloydb_omni_database_tde_chill_cache_encryption_time_us_total
+          action: insert
+          new_name: alloydb_omni_database_tde_chill_cache_encryption_time_us_total_per_dbcluster_sum
+          operations:
+            - action: aggregate_labels
+              label_set: [dbnamespace, dbcluster, dbcluster_type]
+              aggregation_type: sum
+        - include: alloydb_omni_database_tde_chill_cache_decryption_time_us_total
+          action: insert
+          new_name: alloydb_omni_database_tde_chill_cache_decryption_time_us_total_per_dbinstance_sum
+          operations:
+            - action: aggregate_labels
+              label_set: [dbnamespace, dbcluster, dbcluster_type, dbinstance, dbinstance_type]
+              aggregation_type: sum
+        - include: alloydb_omni_database_tde_chill_cache_decryption_time_us_total
+          action: insert
+          new_name: alloydb_omni_database_tde_chill_cache_decryption_time_us_total_per_dbcluster_sum
+          operations:
+            - action: aggregate_labels
+              label_set: [dbnamespace, dbcluster, dbcluster_type]
+              aggregation_type: sum
+        - include: alloydb_omni_database_tde_ce_cache_ssd_encryption_time_us_total
+          action: insert
+          new_name: alloydb_omni_database_tde_ce_cache_ssd_encryption_time_us_total_per_dbinstance_sum
+          operations:
+            - action: aggregate_labels
+              label_set: [dbnamespace, dbcluster, dbcluster_type, dbinstance, dbinstance_type]
+              aggregation_type: sum
+        - include: alloydb_omni_database_tde_ce_cache_ssd_encryption_time_us_total
+          action: insert
+          new_name: alloydb_omni_database_tde_ce_cache_ssd_encryption_time_us_total_per_dbcluster_sum
+          operations:
+            - action: aggregate_labels
+              label_set: [dbnamespace, dbcluster, dbcluster_type]
+              aggregation_type: sum
+        - include: alloydb_omni_database_tde_ce_cache_ssd_decryption_time_us_total
+          action: insert
+          new_name: alloydb_omni_database_tde_ce_cache_ssd_decryption_time_us_total_per_dbinstance_sum
+          operations:
+            - action: aggregate_labels
+              label_set: [dbnamespace, dbcluster, dbcluster_type, dbinstance, dbinstance_type]
+              aggregation_type: sum
+        - include: alloydb_omni_database_tde_ce_cache_ssd_decryption_time_us_total
+          action: insert
+          new_name: alloydb_omni_database_tde_ce_cache_ssd_decryption_time_us_total_per_dbcluster_sum
+          operations:
+            - action: aggregate_labels
+              label_set: [dbnamespace, dbcluster, dbcluster_type]
+              aggregation_type: sum
+        - include: alloydb_omni_monitor_collect_ms
+          action: insert
+          new_name: alloydb_omni_monitor_collect_ms_per_dbinstance_max
+          operations:
+            - action: aggregate_labels
+              label_set: [dbnamespace, dbcluster, dbcluster_type, dbinstance, dbinstance_type]
+              aggregation_type: max
+        - include: alloydb_omni_monitor_collect_ms
+          action: insert
+          new_name: alloydb_omni_monitor_collect_ms_per_dbcluster_max
+          operations:
+            - action: aggregate_labels
+              label_set: [dbnamespace, dbcluster, dbcluster_type]
+              aggregation_type: max
+        - include: alloydb_omni_monitor_collect_ms
+          action: insert
+          new_name: alloydb_omni_monitor_collect_ms_per_dbinstance_mean
+          operations:
+            - action: aggregate_labels
+              label_set: [dbnamespace, dbcluster, dbcluster_type, dbinstance, dbinstance_type]
+              aggregation_type: mean
+        - include: alloydb_omni_monitor_collect_ms
+          action: insert
+          new_name: alloydb_omni_monitor_collect_ms_per_dbcluster_mean
+          operations:
+            - action: aggregate_labels
+              label_set: [dbnamespace, dbcluster, dbcluster_type]
+              aggregation_type: mean
+        - include: alloydb_omni_monitor_metric_count
+          action: insert
+          new_name: alloydb_omni_monitor_metric_count_per_dbinstance_sum
+          operations:
+            - action: aggregate_labels
+              label_set: [dbnamespace, dbcluster, dbcluster_type, dbinstance, dbinstance_type]
+              aggregation_type: sum
+        - include: alloydb_omni_monitor_metric_count
+          action: insert
+          new_name: alloydb_omni_monitor_metric_count_per_dbcluster_sum
+          operations:
+            - action: aggregate_labels
+              label_set: [dbnamespace, dbcluster, dbcluster_type]
+              aggregation_type: sum
+        - include: alloydb_omni_monitor_error_count
+          action: insert
+          new_name: alloydb_omni_monitor_error_count_per_dbinstance_sum
+          operations:
+            - action: aggregate_labels
+              label_set: [dbnamespace, dbcluster, dbcluster_type, dbinstance, dbinstance_type]
+              aggregation_type: sum
+        - include: alloydb_omni_monitor_error_count
+          action: insert
+          new_name: alloydb_omni_monitor_error_count_per_dbcluster_sum
+          operations:
+            - action: aggregate_labels
+              label_set: [dbnamespace, dbcluster, dbcluster_type]
+              aggregation_type: sum
+
+
+      batch/logs:
+        send_batch_size: 1024
+        timeout: 1s
+
+      transform/preserve_log_labels:
+        log_statements:
+          - context: log
+            statements:
+              - set(attributes["dbnamespace"], resource.attributes["dbnamespace"])
+              - set(attributes["dbcluster"], resource.attributes["dbcluster"])
+              - set(attributes["dbinstance"], resource.attributes["dbinstance"])
+              - set(attributes["dbnode"], resource.attributes["dbnode"])
+              - set(attributes["log_type"], resource.attributes["log_type"])
+
+    # Note: kafkaexporter syntax below is for otelcol-contrib:0.114.0 (Sarama client;
+    # protocol_version is required and topic/encoding are top-level per exporter instance).
+    # For OTel Collector >= 0.123 / otelcol-google:0.166.0 (franz-go client), use a single
+    # `kafka:` exporter with nested `logs: { topic, encoding }` and `metrics: { topic, encoding }`.
+    exporters:
+      kafka/logs:
+        brokers:
+          - kafka.default.svc.cluster.local:9092
+        protocol_version: 2.0.0
+        topic: alloydb-omni-logs
+        encoding: otlp_json
+        partition_logs_by_resource_attributes: true
+        producer:
+          max_message_bytes: 10000000
+          compression: snappy
+        sending_queue:
+          enabled: true
+          num_consumers: 10
+          queue_size: 5000
+          storage: file_storage/queue
+
+      kafka/metrics:
+        brokers:
+          - kafka.default.svc.cluster.local:9092
+        protocol_version: 2.0.0
+        topic: alloydb-omni-metrics
+        encoding: otlp_json
+        partition_metrics_by_resource_attributes: true
+        producer:
+          max_message_bytes: 10000000
+          compression: snappy
+        sending_queue:
+          enabled: true
+          num_consumers: 10
+          queue_size: 5000
+          storage: file_storage/queue
+
+    service:
+      extensions: [file_storage/queue]
+      telemetry:
+        logs:
+          level: info
+        metrics:
+          level: detailed
+          address: 0.0.0.0:8888
+      pipelines:
+        metrics:
+          receivers: [prometheus]
+          processors: [memory_limiter, filter/keep_omni_metrics, batch/metrics, groupbyattrs/metrics, transform/align_metrics, metricstransform]
+          exporters: [kafka/metrics]
+        logs:
+          receivers: [otlp]
+          processors: [memory_limiter, groupbyattrs/logs, transform/preserve_log_labels, batch/logs]
+          exporters: [kafka/logs]
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: otel-gateway
+  namespace: default
+  labels:
+    app: otel-gateway
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app: otel-gateway
+  template:
+    metadata:
+      labels:
+        app: otel-gateway
+    spec:
+      serviceAccountName: otel-gateway-sa
+      securityContext:
+        runAsNonRoot: true
+        seccompProfile:
+          type: RuntimeDefault
+        # Keep fsGroup: 10001 on GKE/vanilla Kubernetes for PVC write access;
+        # remove this line on OpenShift (restricted-v2 SCC assigns fsGroup automatically).
+        fsGroup: 10001
+      containers:
+      - name: otel-collector
+        image: docker.io/otel/opentelemetry-collector-contrib:0.114.0
+        securityContext:
+          allowPrivilegeEscalation: false
+          capabilities:
+            drop: ["ALL"]
+        args: ["--config=/etc/otelcol-contrib/config.yaml"]
+        ports:
+        - name: otlp-grpc
+          containerPort: 4317
+        - name: otlp-http
+          containerPort: 4318
+        - name: telemetry
+          containerPort: 8888
+        resources:
+          requests:
+            cpu: 500m
+            memory: 512Mi
+          limits:
+            cpu: 2000m
+            memory: 2Gi
+        volumeMounts:
+        - name: config
+          mountPath: /etc/otelcol-contrib
+        - name: queue-storage
+          mountPath: /var/lib/otelcol/queue
+      volumes:
+      - name: config
+        configMap:
+          name: otel-gateway-config
+      - name: queue-storage
+        persistentVolumeClaim:
+          claimName: otel-gateway-queue-pvc
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: otel-gateway
+  namespace: default
+  labels:
+    app: otel-gateway
+spec:
+  selector:
+    app: otel-gateway
+  ports:
+  - name: otlp-grpc
+    port: 4317
+    targetPort: 4317
+  - name: otlp-http
+    port: 4318
+    targetPort: 4318
+  - name: telemetry
+    port: 8888
+    targetPort: 8888

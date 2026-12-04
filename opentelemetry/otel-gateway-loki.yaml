@@ -141,31 +141,14 @@ data:
         timeout: 500ms
 
     exporters:
-      # Option A (Recommended for Loki 3.0+): Native OTLP HTTP Ingestion (/otlp)
+      # Native OTLP HTTP Ingestion (/otlp) for Grafana Loki 3.0+
       otlphttp/loki:
-        endpoint: http://loki.observability.svc.cluster.local:3100/otlp
+        endpoint: http://loki.observability.svc.cluster.local:3100/otlp # Replace with your Loki OTLP endpoint
         compression: gzip
         tls:
           insecure: true
         # headers:
         #   X-Scope-OrgID: "${env:X_SCOPE_ORGID}"
-        retry_on_failure:
-          enabled: true
-          initial_interval: 1s
-          max_interval: 30s
-          max_elapsed_time: 300s
-        sending_queue:
-          enabled: true
-          num_consumers: 10
-          queue_size: 5000
-          storage: file_storage/queue
-
-      # Option B (Legacy Loki 2.x): Loki Push API (/loki/api/v1/push)
-      loki:
-        endpoint: http://loki.observability.svc.cluster.local:3100/loki/api/v1/push
-        default_labels_enabled:
-          exporter: false
-          job: true
         retry_on_failure:
           enabled: true
           initial_interval: 1s
@@ -189,7 +172,7 @@ data:
         logs:
           receivers: [otlp]
           processors: [memory_limiter, groupbyattrs/logs, transform/loki_labels, batch/logs]
-          exporters: [otlphttp/loki, loki]
+          exporters: [otlphttp/loki]
 ---
 apiVersion: apps/v1
 kind: Deployment
@@ -200,6 +183,8 @@ metadata:
     app: otel-gateway
 spec:
   replicas: 1
+  strategy:
+    type: Recreate
   selector:
     matchLabels:
       app: otel-gateway
@@ -277,9 +262,6 @@ spec:
   - name: otlp-http
     port: 4318
     targetPort: 4318
-  - name: prom-metrics
-    port: 9187
-    targetPort: 9187
   - name: telemetry
     port: 8888
     targetPort: 8888
