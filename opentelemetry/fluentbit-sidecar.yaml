@@ -27,14 +27,19 @@ data:
         rule          "cont"          "/^(?!\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}\.\d+ [A-Z]+)/" "cont"
   fluent-bit.conf: |
     [SERVICE]
-        Flush           1
-        Daemon          Off
-        Log_Level       warn
-        Parsers_File    /fluent-bit/etc/parsers.conf
-        HTTP_Server     On
-        HTTP_Listen     0.0.0.0
-        HTTP_Port       2020
-        storage.metrics on
+        Flush                               1
+        Daemon                              Off
+        Log_Level                           warn
+        Parsers_File                        /fluent-bit/etc/parsers.conf
+        HTTP_Server                         On
+        HTTP_Listen                         0.0.0.0
+        HTTP_Port                           2020
+        storage.path                        /obs/fluentbit-storage/
+        storage.sync                        normal
+        storage.max_chunks_up               32
+        storage.backlog.mem_limit           32M
+        storage.delete_irrecoverable_chunks on
+        storage.metrics                     on
 
     [INPUT]
         Name              tail
@@ -52,7 +57,7 @@ data:
         Skip_Long_Lines   Off
         Buffer_Chunk_Size 64k
         Buffer_Max_Size   10M
-        Mem_Buf_Limit     50MB
+        storage.type      filesystem
 
     [INPUT]
         Name              tail
@@ -70,7 +75,7 @@ data:
         Skip_Long_Lines   Off
         Buffer_Chunk_Size 64k
         Buffer_Max_Size   10M
-        Mem_Buf_Limit     50MB
+        storage.type      filesystem
 
     [INPUT]
         Name              tail
@@ -88,7 +93,7 @@ data:
         Skip_Long_Lines   Off
         Buffer_Chunk_Size 64k
         Buffer_Max_Size   10M
-        Mem_Buf_Limit     50MB
+        storage.type      filesystem
 
     [FILTER]
         Name    lua
@@ -113,6 +118,7 @@ data:
         logs_body_key            $log
         logs_body_key_attributes true
         Retry_Limit              False
+        storage.total_limit_size 1G
   enrich.lua: |
     local db_ns = "n/a"
     local db_cluster = "n/a"
@@ -166,7 +172,10 @@ spec:
         memory: 512Mi
     securityContext:
       runAsNonRoot: true
+      privileged: false
       allowPrivilegeEscalation: false
+      seccompProfile:
+        type: RuntimeDefault
       capabilities:
         drop: ["ALL"]
     volumeMounts:
