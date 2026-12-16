@@ -1,0 +1,22 @@
+# Google-built OpenTelemetry Collector (otelcol-google) + GKE Workload Identity.
+# Outside GKE (explicit SA key): remove the ServiceAccount annotation below and
+# mount your gcp-sa-key Secret with GOOGLE_APPLICATION_CREDENTIALS=/etc/gcp/sa-key.json.
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: alloydbomni-otel-gateway-sa
+  namespace: ${NAMESPACE}
+  annotations:
+    iam.gke.io/gcp-service-account: otel-gateway@${GCP_PROJECT_ID}.iam.gserviceaccount.com
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: alloydbomni-otel-gateway
+  namespace: ${NAMESPACE}
+spec:
+  template:
+    spec:
+      containers:
+        - name: otel-collector
+          image: us-docker.pkg.dev/cloud-ops-agents-artifacts/google-cloud-opentelemetry-collector/otelcol-google:0.166.0

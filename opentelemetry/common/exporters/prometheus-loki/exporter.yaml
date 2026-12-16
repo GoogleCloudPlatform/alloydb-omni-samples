@@ -1,0 +1,39 @@
+# Grafana OSS Stack: Prometheus Remote Write (metrics) + Grafana Loki 3.0+ native OTLP (logs).
+# Configure TLS, auth headers, or multi-tenant X-Scope-OrgID per your deployment:
+# https://github.com/open-telemetry/opentelemetry-collector-contrib/tree/main/exporter/prometheusremotewriteexporter
+exporters:
+  prometheusremotewrite:
+    endpoint: http://prometheus.alloydbomni-otel-demo.svc.cluster.local:9090/api/v1/write # Demo default — replace with your Prometheus Remote Write URL for production
+    add_metric_suffixes: false
+    external_labels:
+      export_mode: remote_write
+    retry_on_failure:
+      enabled: true
+      initial_interval: 1s
+      max_interval: 30s
+      max_elapsed_time: 300s
+
+  otlphttp/loki:
+    endpoint: http://loki.alloydbomni-otel-demo.svc.cluster.local:3100/otlp # Demo default — replace with your Loki 3.x OTLP endpoint for production
+    compression: gzip
+    tls:
+      insecure: true # Set to false and configure ca_file for production HTTPS
+    retry_on_failure:
+      enabled: true
+      initial_interval: 1s
+      max_interval: 30s
+      max_elapsed_time: 300s
+    sending_queue:
+      enabled: true
+      num_consumers: 10
+      queue_size: 5000
+      storage: file_storage/queue
+
+service:
+  pipelines:
+    metrics/raw:
+      exporters: [prometheusremotewrite]
+    metrics/agg:
+      exporters: [prometheusremotewrite]
+    logs:
+      exporters: [otlphttp/loki]

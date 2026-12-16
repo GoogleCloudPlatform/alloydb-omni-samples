@@ -1,0 +1,12 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+# Swap ../otlp to ../gcp, ../prometheus-loki, ../elasticsearch, or ../kafka as needed.
+resources:
+  - ../otlp
+patches:
+  - target:
+      kind: Deployment
+      name: alloydbomni-otel-gateway
+    patch: |-
+      - op: remove
+        path: /spec/template/spec/securityContext/fsGroup

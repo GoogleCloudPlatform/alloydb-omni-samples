@@ -1,0 +1,48 @@
+# ==============================================================================
+# DEMO ONLY — NO AUTHENTICATION / EPHEMERAL STORAGE — DO NOT USE IN PRODUCTION
+# ==============================================================================
+# Runs single-node Elasticsearch 8.x (security disabled) and Kibana on the
+# Central Gateway VM via stock RHEL 9 / Rocky Linux 9 `podman kube play`.
+#
+# Start:
+#   sudo podman kube play opentelemetry/linux/demo-backends/elasticsearch.yaml
+#
+# Access Kibana UI (SSH tunnel: ssh -L 5601:127.0.0.1:5601 <gateway-vm>):
+#   http://127.0.0.1:5601
+#
+# Teardown:
+#   sudo podman kube down opentelemetry/linux/demo-backends/elasticsearch.yaml
+apiVersion: v1
+kind: Pod
+metadata:
+  name: alloydbomni-demo-elasticsearch
+spec:
+  containers:
+    - name: elasticsearch
+      image: docker.elastic.co/elasticsearch/elasticsearch:8.15.3
+      env:
+        - name: discovery.type
+          value: single-node
+        - name: xpack.security.enabled
+          value: "false"
+        - name: ES_JAVA_OPTS
+          value: "-Xms512m -Xmx512m"
+      ports:
+        - containerPort: 9200
+          hostPort: 9200
+          hostIP: 127.0.0.1
+      volumeMounts:
+        - name: es-data
+          mountPath: /usr/share/elasticsearch/data
+    - name: kibana
+      image: docker.elastic.co/kibana/kibana:8.15.3
+      env:
+        - name: ELASTICSEARCH_HOSTS
+          value: http://127.0.0.1:9200
+      ports:
+        - containerPort: 5601
+          hostPort: 5601
+          hostIP: 127.0.0.1
+  volumes:
+    - name: es-data
+      emptyDir: {}

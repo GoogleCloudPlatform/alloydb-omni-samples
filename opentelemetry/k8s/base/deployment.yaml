@@ -1,0 +1,77 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: alloydbomni-otel-gateway
+  namespace: ${NAMESPACE}
+  labels:
+    app: alloydbomni-otel-gateway
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app: alloydbomni-otel-gateway
+  template:
+    metadata:
+      labels:
+        app: alloydbomni-otel-gateway
+    spec:
+      serviceAccountName: alloydbomni-otel-gateway-sa
+      securityContext:
+        runAsNonRoot: true
+        seccompProfile:
+          type: RuntimeDefault
+        # Keep fsGroup: 10001 on GKE/vanilla Kubernetes for PVC write access;
+        # OpenShift overlays remove fsGroup (restricted-v2 SCC assigns it automatically).
+        fsGroup: 10001
+      containers:
+        - name: otel-collector
+          image: docker.io/otel/opentelemetry-collector-contrib:0.114.0
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: ["ALL"]
+          args:
+            - "--config=/etc/otelcol/aggregations/aggregations.yaml"
+            - "--config=/etc/otelcol/platform/platform.yaml"
+            - "--config=/etc/otelcol/exporter/exporter.yaml"
+          ports:
+            - name: otlp-grpc
+              containerPort: 4317
+            - name: otlp-http
+              containerPort: 4318
+            - name: telemetry
+              containerPort: 8888
+          resources:
+            requests:
+              cpu: 500m
+              memory: 512Mi
+            limits:
+              cpu: 2000m
+              memory: 2Gi
+          volumeMounts:
+            - name: config-aggregations
+              mountPath: /etc/otelcol/aggregations
+              readOnly: true
+            - name: config-platform
+              mountPath: /etc/otelcol/platform
+              readOnly: true
+            - name: config-exporter
+              mountPath: /etc/otelcol/exporter
+              readOnly: true
+            - name: queue-storage
+              mountPath: /var/lib/otelcol/queue
+      volumes:
+        - name: config-aggregations
+          configMap:
+            name: alloydbomni-otel-gateway-aggregations
+        - name: config-platform
+          configMap:
+            name: alloydbomni-otel-gateway-platform
+        - name: config-exporter
+          configMap:
+            name: alloydbomni-otel-gateway-exporter
+        - name: queue-storage
+          persistentVolumeClaim:
+            claimName: alloydbomni-otel-gateway-queue-pvc

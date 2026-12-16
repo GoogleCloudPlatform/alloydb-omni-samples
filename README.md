@@ -20,6 +20,7 @@ We have organized the examples in this repository into comprehensive functional 
 - `k8s/helm/`: Helm Charts for deploying the AlloyDB Omni Operator and configurable Clusters.
 - `crd/`: The raw Custom Resource Definitions (CRDs) required by the operator.
 - `monitoring-dashboards/`: Extracted dashboard configurations for integration with observability stacks.
+- `opentelemetry/`: Sample configurations of Fluent Bit and OpenTelemetry Collector for Kubernetes (`opentelemetry/k8s/`) and Linux (`opentelemetry/linux/`).
 - `webhooks/`: Go-based sample mutating webhook servers mapped to database operations.
 - `experimental/`: Community-driven experimental tools, applications and observability stacks.
 

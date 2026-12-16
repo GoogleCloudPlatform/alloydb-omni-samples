@@ -1,0 +1,110 @@
+# Red Hat build of OpenTelemetry (rhosdt) raw-only gateway configuration.
+# Note: metricstransform and elasticsearch are not included in the Red Hat build;
+# use overlays/openshift-contrib if you need pre-aggregated _per_dbinstance_* metrics.
+extensions:
+  file_storage/queue:
+    directory: /var/lib/otelcol/queue
+
+receivers:
+  otlp:
+    protocols:
+      grpc:
+        endpoint: 0.0.0.0:4317
+        max_recv_msg_size_mib: 16
+      http:
+        endpoint: 0.0.0.0:4318
+
+  prometheus:
+    config:
+      scrape_configs:
+        - job_name: alloydb-omni-dbcluster
+          scrape_interval: 60s
+          honor_labels: true
+          kubernetes_sd_configs:
+            - role: service
+              namespaces:
+                names:
+                  - ${NAMESPACE}
+          relabel_configs:
+            - source_labels: [__meta_kubernetes_service_label_alloydbomni_internal_dbadmin_goog_task_type]
+              action: keep
+              regex: monitoring
+            - source_labels: [__meta_kubernetes_service_label_alloydbomni_internal_dbadmin_goog_dbcluster]
+              action: keep
+              regex: .+
+            - source_labels: [__meta_kubernetes_service_port_name]
+              action: keep
+              regex: metricsalloydbomni
+
+processors:
+  memory_limiter:
+    check_interval: 1s
+    limit_mib: 1600
+    spike_limit_mib: 400
+  filter/keep_omni_metrics:
+    metrics:
+      include:
+        match_type: regexp
+        metric_names:
+          - "^alloydb_omni_.*"
+  groupbyattrs/logs:
+    keys: [dbnamespace, dbcluster, dbinstance, dbnode, log_type]
+  batch/metrics:
+    send_batch_size: 2048
+    send_batch_max_size: 4096
+    timeout: 10s
+  batch/logs:
+    send_batch_size: 2048
+    send_batch_max_size: 4096
+    timeout: 2s
+
+exporters:
+  # Default: OTLP/gRPC (matches overlays/otlp and demo-backends/otlp.yaml;
+  # replace endpoint and configure TLS/auth for production backends).
+  # Red Hat build of OpenTelemetry also supports prometheusremotewrite, otlphttp (Loki),
+  # and kafka — copy only the `exporters:` block from common/exporters/{otlp,prometheus-loki,kafka}
+  # and wire it into the `metrics` and `logs` pipelines below (not `metrics/raw` / `metrics/agg`).
+  otlp_grpc:
+    endpoint: otlp-sink.alloydbomni-otel-demo.svc.cluster.local:4317 # Demo default — replace with your OTLP gRPC endpoint for production
+    compression: gzip
+    tls:
+      insecure: true # Set to false and configure ca_file/cert_file/key_file for production TLS
+    sending_queue:
+      enabled: true
+      num_consumers: 10
+      queue_size: 5000
+      storage: file_storage/queue
+
+  # Alternative: Grafana stack (Prometheus Remote Write + Loki 3.x OTLP HTTP)
+  # prometheusremotewrite:
+  #   endpoint: http://prometheus.alloydbomni-otel-demo.svc.cluster.local:9090/api/v1/write
+  #   add_metric_suffixes: false
+  #   resource_to_telemetry_conversion:
+  #     enabled: true
+  # otlphttp/loki:
+  #   endpoint: http://loki.alloydbomni-otel-demo.svc.cluster.local:3100/otlp
+  #   tls:
+  #     insecure: true
+
+service:
+  extensions: [file_storage/queue]
+  telemetry:
+    logs:
+      level: info
+    metrics:
+      level: detailed
+      readers:
+        - pull:
+            exporter:
+              prometheus:
+                host: 0.0.0.0
+                port: 8888
+  pipelines:
+    metrics:
+      receivers: [prometheus]
+      processors: [memory_limiter, filter/keep_omni_metrics, batch/metrics]
+      exporters: [otlp_grpc]
+    logs:
+      receivers: [otlp]
+      processors: [memory_limiter, groupbyattrs/logs, batch/logs]
+      exporters: [otlp_grpc]
