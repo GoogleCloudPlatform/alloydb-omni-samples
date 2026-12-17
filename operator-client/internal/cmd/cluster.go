@@ -19,6 +19,7 @@ func newClusterCommand(opts *GlobalOptions) *cobra.Command {
 		newClusterCreateCommand(opts),
 		newClusterDeleteCommand(opts),
 		newClusterListCommand(opts),
+		newClusterReadPoolCommand(opts),
 		newClusterRestartCommand(opts),
 		newClusterSelectCommand(opts),
 		newClusterStartCommand(opts),
