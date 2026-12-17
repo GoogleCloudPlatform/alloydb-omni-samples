@@ -8,12 +8,14 @@ import (
 	"testing"
 	"time"
 
+	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	dynamicfake "k8s.io/client-go/dynamic/fake"
+	typedfake "k8s.io/client-go/kubernetes/fake"
 	k8stesting "k8s.io/client-go/testing"
 
 	"github.com/GoogleCloudPlatform/alloydb-omni-samples/operator-client/internal/k8s"
@@ -607,5 +609,136 @@ func TestQuantityFieldRendersTheFormsTheAPIServerReturns(t *testing.T) {
 				t.Errorf("quantityField(%v) = %q, want %q", tc.in, got, tc.want)
 			}
 		})
+	}
+}
+
+// readPoolFakesWithPods is readPoolFakes plus a typed client, so the wait can
+// look at the pool's pods. readPoolFakes leaves Typed nil on purpose: most of
+// these tests never reach the pods.
+func readPoolFakesWithPods(t *testing.T, pods []runtime.Object, objs ...runtime.Object) (*GlobalOptions, *dynamicfake.FakeDynamicClient) {
+	t.Helper()
+	opts, dyn := readPoolFakes(t, objs...)
+	typed := typedfake.NewSimpleClientset(pods...)
+	opts.NewClients = func() (*k8s.Clients, error) {
+		return &k8s.Clients{Dynamic: dyn, Typed: typed, Namespace: testNamespace, Context: testContext}, nil
+	}
+	return opts, dyn
+}
+
+// poolPod builds a pod the operator would create for a read pool. A pool pod is
+// named after the pool; the primary's is not.
+func poolPod(name string, cluster string, phase corev1.PodPhase) *corev1.Pod {
+	return &corev1.Pod{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      name,
+			Namespace: testNamespace,
+			Labels:    map[string]string{dbClusterPodLabel: cluster},
+		},
+		Status: corev1.PodStatus{Phase: phase},
+	}
+}
+
+func unschedulable(pod *corev1.Pod, message string) *corev1.Pod {
+	pod.Status.Conditions = append(pod.Status.Conditions, corev1.PodCondition{
+		Type:    corev1.PodScheduled,
+		Status:  corev1.ConditionFalse,
+		Message: message,
+	})
+	return pod
+}
+
+// A pool that cannot be placed used to sit until --timeout and then report only
+// the operator's "0/N DBNodes are ready", which says nothing about why.
+func TestReadPoolWaitNamesAnUnschedulablePodInsteadOfWaitingOut(t *testing.T) {
+	pod := unschedulable(poolPod("al-40cb-reads-1-nm-0", "my-db", corev1.PodPending),
+		"0/1 nodes are available: 1 Insufficient cpu.")
+	opts, dyn := readPoolFakesWithPods(t, []runtime.Object{pod}, sizedCluster("my-db"))
+	shortReadPoolPolling(t)
+	dyn.PrependReactor("get", "dbinstances", func(k8stesting.Action) (bool, runtime.Object, error) {
+		return true, readPoolObj("reads-1", "my-db", 2, "False", "False"), nil
+	})
+
+	out, err := runCRUDCmd(t, newClusterReadPoolCommand(opts), "create", "reads-1", "--dbcluster", "my-db")
+	if err == nil {
+		t.Fatalf("create succeeded, want a failure naming the pod (%s)", out)
+	}
+	for _, want := range []string{"al-40cb-reads-1-nm-0", "Insufficient cpu", "--nodes"} {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("error = %q, want it to mention %q", err, want)
+		}
+	}
+	if strings.Contains(err.Error(), "--timeout ran out") {
+		t.Errorf("error = %q, want the pod reason instead of a bare timeout", err)
+	}
+}
+
+// An OOM-killed pool node is placed, so a scheduling-only check misses it. The
+// operator's own criticalIncidents have been seen calling it unschedulable.
+func TestReadPoolWaitNamesAnOOMKilledPod(t *testing.T) {
+	pod := poolPod("al-40cb-reads-1-0", "my-db", corev1.PodRunning)
+	pod.Status.ContainerStatuses = []corev1.ContainerStatus{{
+		Name: "database",
+		LastTerminationState: corev1.ContainerState{
+			Terminated: &corev1.ContainerStateTerminated{Reason: "OOMKilled"},
+		},
+	}}
+	opts, dyn := readPoolFakesWithPods(t, []runtime.Object{pod}, sizedCluster("my-db"))
+	shortReadPoolPolling(t)
+	dyn.PrependReactor("get", "dbinstances", func(k8stesting.Action) (bool, runtime.Object, error) {
+		return true, readPoolObj("reads-1", "my-db", 2, "False", "False"), nil
+	})
+
+	_, err := runCRUDCmd(t, newClusterReadPoolCommand(opts), "create", "reads-1", "--dbcluster", "my-db")
+	if err == nil {
+		t.Fatal("create succeeded, want a failure naming the OOM kill")
+	}
+	if !strings.Contains(err.Error(), "OOMKilled") || !strings.Contains(err.Error(), "memory") {
+		t.Errorf("error = %q, want it to name the OOM kill and point at memory", err)
+	}
+}
+
+// Ordinary startup must not be reported as a pool that cannot start.
+func TestReadPoolWaitLetsNormalStartupProceed(t *testing.T) {
+	pod := poolPod("al-40cb-reads-1-0", "my-db", corev1.PodPending)
+	pod.Status.ContainerStatuses = []corev1.ContainerStatus{{
+		Name:  "database",
+		State: corev1.ContainerState{Waiting: &corev1.ContainerStateWaiting{Reason: "ContainerCreating"}},
+	}}
+	opts, dyn := readPoolFakesWithPods(t, []runtime.Object{pod}, sizedCluster("my-db"))
+	shortReadPoolPolling(t)
+
+	var gets int64
+	dyn.PrependReactor("get", "dbinstances", func(k8stesting.Action) (bool, runtime.Object, error) {
+		if atomic.AddInt64(&gets, 1) < 5 {
+			return true, readPoolObj("reads-1", "my-db", 2, "False", "False"), nil
+		}
+		return true, readPoolObj("reads-1", "my-db", 2, "True", "True"), nil
+	})
+
+	out, err := runCRUDCmd(t, newClusterReadPoolCommand(opts), "create", "reads-1", "--dbcluster", "my-db")
+	if err != nil {
+		t.Fatalf("create: %v (%s)", err, out)
+	}
+}
+
+// The primary's pods carry the same dbcluster label as the pool's. Blaming the
+// pool for the primary's trouble would send the reader to the wrong place.
+func TestReadPoolWaitIgnoresThePrimarysOwnPods(t *testing.T) {
+	primary := unschedulable(poolPod("al-2e07-my-db-0", "my-db", corev1.PodPending),
+		"0/1 nodes are available: 1 Insufficient cpu.")
+	opts, dyn := readPoolFakesWithPods(t, []runtime.Object{primary}, sizedCluster("my-db"))
+	shortReadPoolPolling(t)
+
+	var gets int64
+	dyn.PrependReactor("get", "dbinstances", func(k8stesting.Action) (bool, runtime.Object, error) {
+		if atomic.AddInt64(&gets, 1) < 5 {
+			return true, readPoolObj("reads-1", "my-db", 2, "False", "False"), nil
+		}
+		return true, readPoolObj("reads-1", "my-db", 2, "True", "True"), nil
+	})
+
+	out, err := runCRUDCmd(t, newClusterReadPoolCommand(opts), "create", "reads-1", "--dbcluster", "my-db")
+	if err != nil {
+		t.Fatalf("create failed on the primary's pod: %v (%s)", err, out)
 	}
 }

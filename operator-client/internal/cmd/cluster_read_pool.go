@@ -5,9 +5,11 @@ import (
 	"errors"
 	"fmt"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/spf13/cobra"
+	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -244,7 +246,7 @@ func runReadPoolCreate(cmd *cobra.Command, opts *GlobalOptions, pool string, f r
 		pool, clusterName, f.nodes, nodeNoun(f.nodes), sizing)
 
 	if wait {
-		if err := waitForReadPool(ctx, cmd, opts, c, pool); err != nil {
+		if err := waitForReadPool(ctx, cmd, opts, c, pool, clusterName); err != nil {
 			return err
 		}
 	}
@@ -329,7 +331,7 @@ func runReadPoolScale(cmd *cobra.Command, opts *GlobalOptions, pool string, f re
 	fmt.Fprintf(out, "Scaling read pool %q from %d to %d %s.\n", pool, from, f.nodes, nodeNoun(f.nodes))
 
 	if wait {
-		if err := waitForReadPool(ctx, cmd, opts, c, pool); err != nil {
+		if err := waitForReadPool(ctx, cmd, opts, c, pool, clusterName); err != nil {
 			return err
 		}
 	}
@@ -597,11 +599,12 @@ func validateReadPoolNodes(nodes int) error {
 //
 // Available alone is not enough: the nodes answer before they have replayed
 // what they missed, and reads served in that window are behind the primary.
-func waitForReadPool(ctx context.Context, cmd *cobra.Command, opts *GlobalOptions, c *k8s.Clients, pool string) error {
+func waitForReadPool(ctx context.Context, cmd *cobra.Command, opts *GlobalOptions, c *k8s.Clients, pool, clusterName string) error {
 	out, errOut := opts.Prose(cmd), cmd.ErrOrStderr()
 	fmt.Fprintf(out, "Waiting for read pool %q to be available and streaming.\n", pool)
 
 	var lastReport string
+	var stuck int
 	for {
 		obj, err := c.In(k8s.DBInstanceGVR).Get(ctx, pool, metav1.GetOptions{})
 		switch {
@@ -617,6 +620,22 @@ func waitForReadPool(ctx context.Context, cmd *cobra.Command, opts *GlobalOption
 			if report := readPoolProgress(available, streaming, availableMsg, streamingMsg); report != lastReport {
 				fmt.Fprintf(errOut, "  %s: %s\n", pool, report)
 				lastReport = report
+			}
+			// The operator says "0/N DBNodes are ready" and stops there. The
+			// reason is on the pods, and a pool is an easy thing to size wrong,
+			// because every node silently costs the primary's resources again
+			// plus a node-manager pod. Without this the command sits until
+			// --timeout and then says nothing useful.
+			switch trouble := readPoolPodTrouble(ctx, c, clusterName, pool); trouble {
+			case "":
+				stuck = 0
+			default:
+				stuck++
+				if stuck >= unschedulableStrikes {
+					return fmt.Errorf("read pool %q cannot start: %s\n"+
+						"Each node costs the primary's resources again, plus a node-manager pod. "+
+						"Free capacity, or create the pool with fewer --nodes", pool, trouble)
+				}
 			}
 		case apierrors.IsNotFound(err):
 			// Deleted from under the wait; there is nothing left to wait for.
@@ -637,6 +656,9 @@ func waitForReadPool(ctx context.Context, cmd *cobra.Command, opts *GlobalOption
 			msg := fmt.Sprintf("read pool %q was not available and streaming before --timeout ran out", pool)
 			if lastReport != "" {
 				msg += fmt.Sprintf(" (last: %s)", lastReport)
+			}
+			if trouble := readPoolPodTrouble(ctx, c, clusterName, pool); trouble != "" {
+				msg += fmt.Sprintf("\n%s", trouble)
 			}
 			return fmt.Errorf("%s\nCheck on it with: adbo cluster read-pool list", msg)
 		case <-time.After(readPoolPollInterval):
@@ -667,6 +689,54 @@ func waitForReadPoolGone(ctx context.Context, c *k8s.Clients, pool string) (bool
 		case <-time.After(readPoolPollInterval):
 		}
 	}
+}
+
+// readPoolPodTrouble returns why one of the pool's pods cannot run, or "" when
+// none of them is complaining. It covers more than scheduling: a pool node that
+// is placed and then OOM-killed reports nothing to status.conditions beyond the
+// node count, and the operator's own criticalIncidents have been seen calling an
+// OOM-killed pod unschedulable.
+func readPoolPodTrouble(ctx context.Context, c *k8s.Clients, clusterName, pool string) string {
+	if c.Typed == nil {
+		return ""
+	}
+	pods, err := c.Typed.CoreV1().Pods(c.Namespace).List(ctx, metav1.ListOptions{
+		LabelSelector: dbClusterPodLabel + "=" + clusterName,
+	})
+	if err != nil {
+		return ""
+	}
+	for i := range pods.Items {
+		pod := &pods.Items[i]
+		// Pool pods are named after the pool; the primary's are not.
+		if !strings.Contains(pod.Name, pool) {
+			continue
+		}
+		for _, cond := range pod.Status.Conditions {
+			if cond.Type == corev1.PodScheduled && cond.Status == corev1.ConditionFalse && cond.Message != "" {
+				return fmt.Sprintf("%s cannot be scheduled: %s", pod.Name, cond.Message)
+			}
+		}
+		for _, cs := range pod.Status.ContainerStatuses {
+			if w := cs.State.Waiting; w != nil && isBlockedWaitReason(w.Reason) {
+				return fmt.Sprintf("%s container %s is %s", pod.Name, cs.Name, w.Reason)
+			}
+			if t := cs.LastTerminationState.Terminated; t != nil && t.Reason == "OOMKilled" {
+				return fmt.Sprintf("%s container %s was OOMKilled; it needs more memory than the primary's", pod.Name, cs.Name)
+			}
+		}
+	}
+	return ""
+}
+
+// isBlockedWaitReason marks the waiting reasons a pool does not recover from on
+// its own. A plain ContainerCreating or PodInitializing is normal startup.
+func isBlockedWaitReason(reason string) bool {
+	switch reason {
+	case "CrashLoopBackOff", "ImagePullBackOff", "ErrImagePull", "CreateContainerConfigError", "CreateContainerError":
+		return true
+	}
+	return false
 }
 
 func readPoolProgress(available, streaming, availableMsg, streamingMsg string) string {
