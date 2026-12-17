@@ -572,7 +572,9 @@ func quantityField(v any) string {
 	case int64:
 		return strconv.FormatInt(q, 10)
 	case float64:
-		return strconv.FormatInt(int64(q), 10)
+		// Not truncated: a fractional core ("0.5") would become "0", which is
+		// a valid quantity and so would be copied to the pool in silence.
+		return strconv.FormatFloat(q, 'f', -1, 64)
 	default:
 		return ""
 	}

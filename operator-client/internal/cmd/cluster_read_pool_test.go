@@ -568,3 +568,44 @@ func TestReadPoolSubcommandsAreAllRegistered(t *testing.T) {
 		}
 	}
 }
+
+func TestReadPoolInheritsFractionalCPUWithoutTruncating(t *testing.T) {
+	// The API server can hand a quantity back as a bare number. Truncating a
+	// fractional core would turn 0.5 into "0", which parses fine as a quantity
+	// and so would be copied onto the pool with nobody the wiser.
+	db := testDBCluster("my-db", clusterReadyPhase)
+	_ = unstructured.SetNestedMap(db.Object, map[string]any{
+		"cpu":    float64(0.5),
+		"memory": "4Gi",
+		"disks":  []any{map[string]any{"name": defaultDataDiskName, "size": "20Gi"}},
+	}, "spec", "primarySpec", "resources")
+
+	res, err := readPoolResources(db, readPoolFlags{memory: "8Gi"})
+	if err != nil {
+		t.Fatalf("readPoolResources: %v", err)
+	}
+	if cpu, _ := res["cpu"].(string); cpu != "0.5" {
+		t.Errorf("cpu = %q, want the primary's 0.5 carried over intact", cpu)
+	}
+}
+
+func TestQuantityFieldRendersTheFormsTheAPIServerReturns(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		in   any
+		want string
+	}{
+		{"string", "16Gi", "16Gi"},
+		{"milli-string", "500m", "500m"},
+		{"whole int", int64(4), "4"},
+		{"whole float", float64(2), "2"},
+		{"fractional float", float64(1.5), "1.5"},
+		{"unset", nil, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := quantityField(tc.in); got != tc.want {
+				t.Errorf("quantityField(%v) = %q, want %q", tc.in, got, tc.want)
+			}
+		})
+	}
+}
