@@ -1,0 +1,148 @@
+# ==============================================================================
+# DEMO ONLY — NO AUTHENTICATION / EPHEMERAL STORAGE — DO NOT USE IN PRODUCTION
+# ==============================================================================
+# Runs Prometheus (Remote Write enabled), Grafana Loki 3.x (native /otlp), and
+# Grafana (anonymous Editor, Prometheus + Loki datasources pre-provisioned) on
+# the Central Gateway VM via stock RHEL 9 / Rocky Linux 9 `podman kube play`.
+#
+# Start:
+#   sudo podman kube play opentelemetry/linux/demo-backends/prometheus-loki.yaml
+#
+# Access Grafana UI (SSH tunnel from workstation: ssh -L 3000:127.0.0.1:3000 <gateway-vm>):
+#   http://127.0.0.1:3000
+#
+# Teardown:
+#   sudo podman kube down opentelemetry/linux/demo-backends/prometheus-loki.yaml
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: alloydbomni-demo-prom-config
+data:
+  prometheus.yml: |
+    global:
+      scrape_interval: 60s
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: alloydbomni-demo-loki-config
+data:
+  loki.yaml: |
+    auth_enabled: false
+    server:
+      http_listen_port: 3100
+    common:
+      instance_addr: 127.0.0.1
+      path_prefix: /tmp/loki
+      storage:
+        filesystem:
+          chunks_directory: /tmp/loki/chunks
+          rules_directory: /tmp/loki/rules
+      replication_factor: 1
+      ring:
+        kvstore:
+          store: inmemory
+    schema_config:
+      configs:
+        - from: 2024-01-01
+          store: tsdb
+          object_store: filesystem
+          schema: v13
+          index:
+            prefix: index_
+            period: 24h
+    limits_config:
+      allow_structured_metadata: true
+      volume_enabled: true
+      otlp_config:
+        resource_attributes:
+          attributes_config:
+            - action: index_label
+              attributes:
+                - service.name
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: alloydbomni-demo-grafana-ds
+data:
+  datasources.yaml: |
+    apiVersion: 1
+    datasources:
+      - name: Prometheus
+        type: prometheus
+        access: proxy
+        url: http://127.0.0.1:9090
+        isDefault: true
+      - name: Loki
+        type: loki
+        access: proxy
+        url: http://127.0.0.1:3100
+---
+apiVersion: v1
+kind: Pod
+metadata:
+  name: alloydbomni-demo-prom-loki
+spec:
+  containers:
+    - name: prometheus
+      image: docker.io/prom/prometheus:v2.54.1
+      args:
+        - "--config.file=/etc/prometheus/prometheus.yml"
+        - "--storage.tsdb.path=/prometheus"
+        - "--storage.tsdb.retention.time=2h"
+        - "--web.enable-remote-write-receiver"
+      ports:
+        - containerPort: 9090
+          hostPort: 9090
+          hostIP: 127.0.0.1
+      volumeMounts:
+        - name: prom-config
+          mountPath: /etc/prometheus
+          readOnly: true
+        - name: prom-data
+          mountPath: /prometheus
+    - name: loki
+      image: docker.io/grafana/loki:3.3.2
+      args: ["-config.file=/etc/loki/loki.yaml"]
+      ports:
+        - containerPort: 3100
+          hostPort: 3100
+          hostIP: 127.0.0.1
+      volumeMounts:
+        - name: loki-config
+          mountPath: /etc/loki
+          readOnly: true
+        - name: loki-data
+          mountPath: /tmp/loki
+    - name: grafana
+      image: docker.io/grafana/grafana:11.3.0
+      env:
+        - name: GF_AUTH_ANONYMOUS_ENABLED
+          value: "true"
+        - name: GF_AUTH_ANONYMOUS_ORG_ROLE
+          value: "Editor"
+        - name: GF_AUTH_DISABLE_LOGIN_FORM
+          value: "true"
+      ports:
+        - containerPort: 3000
+          hostPort: 3000
+          hostIP: 127.0.0.1
+      volumeMounts:
+        - name: grafana-ds
+          mountPath: /etc/grafana/provisioning/datasources
+          readOnly: true
+  volumes:
+    - name: prom-config
+      configMap:
+        name: alloydbomni-demo-prom-config
+    - name: prom-data
+      emptyDir: {}
+    - name: loki-config
+      configMap:
+        name: alloydbomni-demo-loki-config
+    - name: loki-data
+      emptyDir: {}
+    - name: grafana-ds
+      configMap:
+        name: alloydbomni-demo-grafana-ds

@@ -1,0 +1,101 @@
+# ==============================================================================
+# DEMO ONLY — NO AUTHENTICATION / EPHEMERAL STORAGE — DO NOT USE IN PRODUCTION
+# ==============================================================================
+# Deploys a lightweight OTLP debug sink (otelcol-contrib with debug exporter) in
+# namespace `alloydbomni-otel-demo` matching the default endpoint in
+# `opentelemetry/common/exporters/otlp/exporter.yaml`.
+#
+# View incoming logs and metrics:
+#   kubectl -n alloydbomni-otel-demo logs -f deploy/otlp-sink
+#
+# Teardown:
+#   kubectl delete namespace alloydbomni-otel-demo
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: alloydbomni-otel-demo
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: otlp-sink-config
+  namespace: alloydbomni-otel-demo
+data:
+  config.yaml: |
+    receivers:
+      otlp:
+        protocols:
+          grpc:
+            endpoint: 0.0.0.0:4317
+            max_recv_msg_size_mib: 16
+          http:
+            endpoint: 0.0.0.0:4318
+    exporters:
+      debug:
+        verbosity: basic
+        sampling_initial: 5
+        sampling_thereafter: 50
+    service:
+      pipelines:
+        metrics:
+          receivers: [otlp]
+          exporters: [debug]
+        logs:
+          receivers: [otlp]
+          exporters: [debug]
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: otlp-sink
+  namespace: alloydbomni-otel-demo
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: otlp-sink
+  template:
+    metadata:
+      labels:
+        app: otlp-sink
+    spec:
+      containers:
+        - name: otlp-sink
+          image: docker.io/otel/opentelemetry-collector-contrib:0.114.0
+          args: ["--config=/etc/otelcol-contrib/config.yaml"]
+          ports:
+            - containerPort: 4317
+              name: otlp-grpc
+            - containerPort: 4318
+              name: otlp-http
+          resources:
+            requests:
+              cpu: 100m
+              memory: 128Mi
+            limits:
+              cpu: 500m
+              memory: 512Mi
+          volumeMounts:
+            - name: config
+              mountPath: /etc/otelcol-contrib
+              readOnly: true
+      volumes:
+        - name: config
+          configMap:
+            name: otlp-sink-config
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: otlp-sink
+  namespace: alloydbomni-otel-demo
+spec:
+  selector:
+    app: otlp-sink
+  ports:
+    - name: otlp-grpc
+      port: 4317
+      targetPort: 4317
+    - name: otlp-http
+      port: 4318
+      targetPort: 4318

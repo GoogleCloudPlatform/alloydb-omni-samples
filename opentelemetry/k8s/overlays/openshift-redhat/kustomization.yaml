@@ -1,0 +1,44 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources:
+  - ../../base
+generatorOptions:
+  disableNameSuffixHash: true
+configMapGenerator:
+  - name: alloydbomni-otel-gateway-platform
+    namespace: ${NAMESPACE}
+    behavior: replace
+    files:
+      - config.yaml
+patches:
+  - target:
+      kind: Deployment
+      name: alloydbomni-otel-gateway
+    patch: |-
+      - op: remove
+        path: /spec/template/spec/securityContext/fsGroup
+      - op: replace
+        path: /spec/template/spec/containers/0/image
+        # Pinned Red Hat build of OpenTelemetry collector image (0.158.0, supports otlp_grpc)
+        value: registry.redhat.io/rhosdt/opentelemetry-collector-rhel9@sha256:67b9cfaa671735737b1e2609227aacf7b726af842be531e0f089e31840e03f1f
+      - op: replace
+        path: /spec/template/spec/containers/0/args
+        value:
+          - "--config=/etc/otelcol/config.yaml"
+      - op: replace
+        path: /spec/template/spec/containers/0/volumeMounts
+        value:
+          - name: config-platform
+            mountPath: /etc/otelcol
+            readOnly: true
+          - name: queue-storage
+            mountPath: /var/lib/otelcol/queue
+      - op: replace
+        path: /spec/template/spec/volumes
+        value:
+          - name: config-platform
+            configMap:
+              name: alloydbomni-otel-gateway-platform
+          - name: queue-storage
+            persistentVolumeClaim:
+              claimName: alloydbomni-otel-gateway-queue-pvc

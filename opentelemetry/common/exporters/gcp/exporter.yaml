@@ -1,0 +1,27 @@
+# Google Cloud Logging and Cloud Monitoring exporter (requires otelcol-google).
+# Authentication uses Workload Identity (GKE), Compute Engine VM ADC, or GOOGLE_APPLICATION_CREDENTIALS.
+exporters:
+  googlecloud:
+    project: ${GCP_PROJECT_ID} # Replace with your Google Cloud project ID
+    log:
+      default_log_name: alloydb-omni
+    metric:
+      prefix: workload.googleapis.com
+      skip_create_descriptor: false
+      instrumentation_library_labels: false
+      create_service_timeseries: false
+      service_resource_labels: false
+    sending_queue:
+      enabled: true
+      num_consumers: 10
+      queue_size: 5000
+      storage: file_storage/queue
+
+service:
+  pipelines:
+    metrics/raw:
+      exporters: [googlecloud]
+    metrics/agg:
+      exporters: [googlecloud]
+    logs:
+      exporters: [googlecloud]

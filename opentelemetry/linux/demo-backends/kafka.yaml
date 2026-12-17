@@ -1,0 +1,64 @@
+# ==============================================================================
+# DEMO ONLY — NO AUTHENTICATION / EPHEMERAL STORAGE — DO NOT USE IN PRODUCTION
+# ==============================================================================
+# Runs single-node KRaft Apache Kafka 3.9 and Kafka UI on the Central Gateway VM
+# via stock RHEL 9 / Rocky Linux 9 `podman kube play`.
+#
+# Start:
+#   sudo podman kube play opentelemetry/linux/demo-backends/kafka.yaml
+#
+# Access Kafka UI (SSH tunnel: ssh -L 8080:127.0.0.1:8080 <gateway-vm>):
+#   http://127.0.0.1:8080  (switch Key Serde to Base64 or Hex to view keys)
+#
+# Teardown:
+#   sudo podman kube down opentelemetry/linux/demo-backends/kafka.yaml
+apiVersion: v1
+kind: Pod
+metadata:
+  name: alloydbomni-demo-kafka
+spec:
+  containers:
+    - name: kafka
+      image: docker.io/apache/kafka:3.9.0
+      env:
+        - name: KAFKA_NODE_ID
+          value: "1"
+        - name: KAFKA_PROCESS_ROLES
+          value: "broker,controller"
+        - name: KAFKA_LISTENERS
+          value: "PLAINTEXT://:9092,CONTROLLER://:9093"
+        - name: KAFKA_ADVERTISED_LISTENERS
+          value: "PLAINTEXT://127.0.0.1:9092"
+        - name: KAFKA_CONTROLLER_LISTENER_NAMES
+          value: "CONTROLLER"
+        - name: KAFKA_LISTENER_SECURITY_PROTOCOL_MAP
+          value: "CONTROLLER:PLAINTEXT,PLAINTEXT:PLAINTEXT"
+        - name: KAFKA_CONTROLLER_QUORUM_VOTERS
+          value: "1@localhost:9093"
+        - name: KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR
+          value: "1"
+        - name: KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR
+          value: "1"
+        - name: KAFKA_TRANSACTION_STATE_LOG_MIN_ISR
+          value: "1"
+        - name: KAFKA_AUTO_CREATE_TOPICS_ENABLE
+          value: "true"
+        - name: KAFKA_MESSAGE_MAX_BYTES
+          value: "10485760"
+        - name: CLUSTER_ID
+          value: "MkU3OEVBNTcwNTJENDM2Qk"
+      ports:
+        - containerPort: 9092
+          hostPort: 9092
+          hostIP: 127.0.0.1
+    - name: kafka-ui
+      image: docker.io/provectuslabs/kafka-ui:v0.7.2
+      env:
+        - name: KAFKA_CLUSTERS_0_NAME
+          value: alloydb-omni-demo
+        - name: KAFKA_CLUSTERS_0_BOOTSTRAPSERVERS
+          value: 127.0.0.1:9092
+      ports:
+        - containerPort: 8080
+          hostPort: 8080
+          hostIP: 127.0.0.1

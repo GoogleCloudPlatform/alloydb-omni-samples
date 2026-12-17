@@ -1,0 +1,61 @@
+# ==============================================================================
+# DEMO ONLY — NO AUTHENTICATION / EPHEMERAL STORAGE — DO NOT USE IN PRODUCTION
+# ==============================================================================
+# Runs a lightweight OTLP debug sink via stock RHEL 9 / Rocky Linux 9 `podman`
+# (`podman kube play`) on 127.0.0.1:14317 (avoiding the gateway's own :4317).
+#
+# Start:
+#   sudo podman kube play opentelemetry/linux/demo-backends/otlp.yaml
+#
+# View incoming logs and metrics:
+#   sudo podman logs -f alloydbomni-demo-otlp-otlp-sink
+#
+# Teardown:
+#   sudo podman kube down opentelemetry/linux/demo-backends/otlp.yaml
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: alloydbomni-demo-otlp-config
+data:
+  config.yaml: |
+    receivers:
+      otlp:
+        protocols:
+          grpc:
+            endpoint: 0.0.0.0:4317
+            max_recv_msg_size_mib: 16
+    exporters:
+      debug:
+        verbosity: basic
+        sampling_initial: 5
+        sampling_thereafter: 50
+    service:
+      pipelines:
+        metrics:
+          receivers: [otlp]
+          exporters: [debug]
+        logs:
+          receivers: [otlp]
+          exporters: [debug]
+---
+apiVersion: v1
+kind: Pod
+metadata:
+  name: alloydbomni-demo-otlp
+spec:
+  containers:
+    - name: otlp-sink
+      image: docker.io/otel/opentelemetry-collector-contrib:0.114.0
+      args: ["--config=/etc/otelcol-contrib/config.yaml"]
+      ports:
+        - containerPort: 4317
+          hostPort: 14317
+          hostIP: 127.0.0.1
+      volumeMounts:
+        - name: config
+          mountPath: /etc/otelcol-contrib
+          readOnly: true
+  volumes:
+    - name: config
+      configMap:
+        name: alloydbomni-demo-otlp-config

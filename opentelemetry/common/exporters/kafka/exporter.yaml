@@ -1,0 +1,44 @@
+# Apache Kafka exporter (OTLP-JSON with snappy compression).
+# Configure auth.tls and auth.sasl per your Kafka brokers:
+# https://github.com/open-telemetry/opentelemetry-collector-contrib/tree/main/exporter/kafkaexporter
+exporters:
+  kafka/logs:
+    brokers:
+      - kafka.alloydbomni-otel-demo.svc.cluster.local:9092 # Demo default — replace with your Kafka broker endpoints for production
+    protocol_version: 2.0.0
+    topic: alloydb-omni-logs
+    encoding: otlp_json
+    partition_logs_by_resource_attributes: true
+    producer:
+      max_message_bytes: 10000000
+      compression: snappy
+    sending_queue:
+      enabled: true
+      num_consumers: 10
+      queue_size: 5000
+      storage: file_storage/queue
+
+  kafka/metrics:
+    brokers:
+      - kafka.alloydbomni-otel-demo.svc.cluster.local:9092 # Demo default — replace with your Kafka broker endpoints for production
+    protocol_version: 2.0.0
+    topic: alloydb-omni-metrics
+    encoding: otlp_json
+    partition_metrics_by_resource_attributes: true
+    producer:
+      max_message_bytes: 10000000
+      compression: snappy
+    sending_queue:
+      enabled: true
+      num_consumers: 10
+      queue_size: 5000
+      storage: file_storage/queue
+
+service:
+  pipelines:
+    metrics/raw:
+      exporters: [kafka/metrics]
+    metrics/agg:
+      exporters: [kafka/metrics]
+    logs:
+      exporters: [kafka/logs]

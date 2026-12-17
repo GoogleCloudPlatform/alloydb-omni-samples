@@ -1,0 +1,67 @@
+receivers:
+  prometheus:
+    config:
+      global:
+        scrape_interval: 60s
+        scrape_timeout: 10s
+      scrape_configs:
+        - job_name: alloydb-omni-local
+          honor_labels: true
+          metrics_path: /metrics
+          static_configs:
+            - targets: ["127.0.0.1:9187"]
+              labels:
+                dbnamespace: "${env:DB_NAMESPACE}"
+                dbcluster: "${env:DB_CLUSTER}"
+                dbcluster_type: "${env:DB_CLUSTER_TYPE}"
+                dbinstance: "${env:DB_INSTANCE}"
+                dbinstance_type: "${env:DB_INSTANCE_TYPE}"
+                dbnode: "${env:HOSTNAME}"
+
+processors:
+  memory_limiter:
+    check_interval: 1s
+    limit_mib: 180
+    spike_limit_mib: 45
+
+  filter/keep_omni_metrics:
+    error_mode: ignore
+    metrics:
+      metric:
+        - 'not IsMatch(name, "^alloydb_omni_")'
+
+  batch:
+    timeout: 5s
+    send_batch_size: 2048
+    send_batch_max_size: 4096
+
+exporters:
+  otlp:
+    endpoint: "${env:OTEL_GATEWAY_HOST}:${env:OTEL_GATEWAY_GRPC_PORT}"
+    compression: gzip
+    tls:
+      insecure: true
+      # Production TLS/mTLS (recommended):
+      # insecure: false
+      # ca_file: /etc/otelcol-contrib/tls/ca.crt
+      # cert_file: /etc/otelcol-contrib/tls/client.crt
+      # key_file: /etc/otelcol-contrib/tls/client.key
+    retry_on_failure:
+      enabled: true
+      initial_interval: 1s
+      max_interval: 30s
+      max_elapsed_time: 300s
+    sending_queue:
+      enabled: true
+      num_consumers: 4
+      queue_size: 1000
+
+service:
+  telemetry:
+    metrics:
+      address: 127.0.0.1:8889
+  pipelines:
+    metrics:
+      receivers: [prometheus]
+      processors: [memory_limiter, filter/keep_omni_metrics, batch]
+      exporters: [otlp]

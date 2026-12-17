@@ -1,0 +1,47 @@
+# Linux Central Gateway VM platform config (receivers, retry queue, and ingest pipeline).
+# Pair with ../common/google/aggregations.yaml and ../common/exporters/<backend>/exporter.yaml.
+extensions:
+  health_check:
+    endpoint: 127.0.0.1:13133
+  file_storage/queue:
+    directory: /var/lib/otelcol-google/queue
+    create_directory: true
+    timeout: 10s
+
+receivers:
+  otlp:
+    protocols:
+      grpc:
+        endpoint: 0.0.0.0:4317
+        max_recv_msg_size_mib: 16
+        # Production TLS/mTLS (recommended):
+        # tls:
+        #   cert_file: /etc/otelcol-google/tls/server.crt
+        #   key_file: /etc/otelcol-google/tls/server.key
+        #   client_ca_file: /etc/otelcol-google/tls/ca.crt
+      http:
+        endpoint: 0.0.0.0:4318
+        # Production TLS/mTLS (recommended):
+        # tls:
+        #   cert_file: /etc/otelcol-google/tls/server.crt
+        #   key_file: /etc/otelcol-google/tls/server.key
+        #   client_ca_file: /etc/otelcol-google/tls/ca.crt
+
+service:
+  extensions: [health_check, file_storage/queue]
+  telemetry:
+    logs:
+      level: info
+    metrics:
+      level: detailed
+      readers:
+        - pull:
+            exporter:
+              prometheus:
+                host: 127.0.0.1
+                port: 8888
+  pipelines:
+    metrics/ingest:
+      receivers: [otlp]
+      processors: [memory_limiter, filter/keep_omni_metrics]
+      exporters: [forward]

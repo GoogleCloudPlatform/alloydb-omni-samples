@@ -1,0 +1,31 @@
+# Elasticsearch 8.x / OpenSearch exporter.
+# Configure TLS and auth (api_key or user/password) per your deployment:
+# https://github.com/open-telemetry/opentelemetry-collector-contrib/tree/main/exporter/elasticsearchexporter
+exporters:
+  elasticsearch:
+    endpoints:
+      - http://elasticsearch.alloydbomni-otel-demo.svc.cluster.local:9200 # Demo default — replace with your Elasticsearch endpoint for production
+    logs_index: logs-alloydbomni-default
+    # Note: In OTel data-stream mode, Prometheus receiver metrics write to metrics-prometheusreceiver-default
+    metrics_index: metrics-alloydbomni-default
+    tls:
+      insecure: true # Set to false and configure ca_file for production HTTPS
+    retry:
+      enabled: true
+      max_retries: 5
+      initial_interval: 1s
+      max_interval: 30s
+    sending_queue:
+      enabled: true
+      num_consumers: 10
+      queue_size: 5000
+      storage: file_storage/queue
+
+service:
+  pipelines:
+    metrics/raw:
+      exporters: [elasticsearch]
+    metrics/agg:
+      exporters: [elasticsearch]
+    logs:
+      exporters: [elasticsearch]

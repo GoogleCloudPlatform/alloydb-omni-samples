@@ -1,0 +1,743 @@
+# Shared AlloyDB Omni OpenTelemetry aggregation & log-enrichment processors (otelcol-contrib (0.114.0+)).
+# Used by both Kubernetes (via Kustomize) and Linux (via --config=aggregations.yaml).
+# Produces 62 AlloyDB Cloud-aligned _per_dbinstance_* metrics (15 gauges, 44 counter rates,
+# 3 derived 0..1 ratios) while preserving raw per-node metrics untouched via the forward connector.
+
+connectors:
+  forward: {}
+
+processors:
+  memory_limiter:
+    check_interval: 1s
+    limit_mib: 1600
+    spike_limit_mib: 400
+
+  filter/keep_omni_metrics:
+    error_mode: ignore
+    metrics:
+      metric:
+        - 'not IsMatch(name, "^alloydb_omni_.*")'
+
+  # Drop Prometheus staleness markers before stateful tracking and aggregation (raw branch is untouched).
+  filter/drop_no_value:
+    error_mode: ignore
+    metrics:
+      datapoint:
+        - 'flags == FLAG_NO_RECORDED_VALUE'
+
+  # Convert cumulative counters to per-interval deltas before rate conversion.
+  # initial_value: drop prevents startup/pod-restart counter-reset spikes;
+  # max_staleness: 5m bounds memory for high-cardinality Query Insights series.
+  cumulativetodelta:
+    include:
+      match_type: strict
+      metrics:
+        - alloydb_omni_database_postgresql_blks_hit_for_top_databases_count_total
+        - alloydb_omni_database_postgresql_blks_read_for_top_databases_count_total
+        - alloydb_omni_database_postgresql_chill_cache_get_entry_calls_total
+        - alloydb_omni_database_postgresql_chill_cache_num_hits_total
+        - alloydb_omni_database_postgresql_committed_transactions_for_top_databases_count_total
+        - alloydb_omni_database_postgresql_deadlock_for_top_databases_count_total
+        - alloydb_omni_database_postgresql_insights_aggregate_execution_time_us_total
+        - alloydb_omni_database_postgresql_insights_aggregate_io_time_us_total
+        - alloydb_omni_database_postgresql_insights_aggregate_lock_time_us_total
+        - alloydb_omni_database_postgresql_insights_aggregate_row_count_total
+        - alloydb_omni_database_postgresql_insights_aggregate_shared_blk_access_count_total
+        - alloydb_omni_database_postgresql_insights_perquery_execution_time_us_total
+        - alloydb_omni_database_postgresql_insights_perquery_io_time_us_total
+        - alloydb_omni_database_postgresql_insights_perquery_lock_time_us_total
+        - alloydb_omni_database_postgresql_insights_perquery_row_count_total
+        - alloydb_omni_database_postgresql_insights_perquery_shared_blk_access_count_total
+        - alloydb_omni_database_postgresql_insights_pertag_execution_time_us_total
+        - alloydb_omni_database_postgresql_insights_pertag_io_time_us_total
+        - alloydb_omni_database_postgresql_insights_pertag_lock_time_us_total
+        - alloydb_omni_database_postgresql_insights_pertag_row_count_total
+        - alloydb_omni_database_postgresql_insights_pertag_shared_blk_access_count_total
+        - alloydb_omni_database_postgresql_new_connections_for_top_databases_count_total
+        - alloydb_omni_database_postgresql_rolledback_transactions_for_top_databases_count_total
+        - alloydb_omni_database_postgresql_statements_executed_count_total
+        - alloydb_omni_database_postgresql_temp_bytes_written_for_top_databases_count_total
+        - alloydb_omni_database_postgresql_temp_files_written_for_top_databases_count_total
+        - alloydb_omni_database_postgresql_tuples_deleted_for_top_databases_count_total
+        - alloydb_omni_database_postgresql_tuples_fetched_for_top_databases_count_total
+        - alloydb_omni_database_postgresql_tuples_inserted_for_top_databases_count_total
+        - alloydb_omni_database_postgresql_tuples_returned_for_top_databases_count_total
+        - alloydb_omni_database_postgresql_tuples_updated_for_top_databases_count_total
+        - alloydb_omni_instance_postgresql_blks_hit_count_total
+        - alloydb_omni_instance_postgresql_blks_read_count_total
+        - alloydb_omni_instance_postgresql_committed_transactions_count_total
+        - alloydb_omni_instance_postgresql_deadlock_count_total
+        - alloydb_omni_instance_postgresql_new_connections_count_total
+        - alloydb_omni_instance_postgresql_rolledback_transactions_count_total
+        - alloydb_omni_instance_postgresql_temp_bytes_written_count_total
+        - alloydb_omni_instance_postgresql_temp_files_written_count_total
+        - alloydb_omni_instance_postgresql_tuples_deleted_count_total
+        - alloydb_omni_instance_postgresql_tuples_fetched_count_total
+        - alloydb_omni_instance_postgresql_tuples_inserted_count_total
+        - alloydb_omni_instance_postgresql_tuples_returned_count_total
+        - alloydb_omni_instance_postgresql_tuples_updated_count_total
+        - alloydb_omni_instance_postgresql_wait_count_total
+        - alloydb_omni_instance_postgresql_wait_time_us_total
+        - alloydb_omni_node_cpu_usage_second_total
+    initial_value: drop
+    max_staleness: 5m
+
+  # Drop cached-timestamp repeat scrapes (dt == 0) before delta-to-rate
+  # to avoid sawtooth zeros on unchanged 60s monitor refresh timestamps.
+  filter/drop_stale_delta:
+    error_mode: ignore
+    metrics:
+      datapoint:
+        - 'metric.type == METRIC_DATA_TYPE_SUM and start_time_unix_nano == time_unix_nano'
+
+  # Convert per-interval deltas to per-second Gauge rates.
+  deltatorate:
+    metrics:
+      - alloydb_omni_database_postgresql_blks_hit_for_top_databases_count_total
+      - alloydb_omni_database_postgresql_blks_read_for_top_databases_count_total
+      - alloydb_omni_database_postgresql_chill_cache_get_entry_calls_total
+      - alloydb_omni_database_postgresql_chill_cache_num_hits_total
+      - alloydb_omni_database_postgresql_committed_transactions_for_top_databases_count_total
+      - alloydb_omni_database_postgresql_deadlock_for_top_databases_count_total
+      - alloydb_omni_database_postgresql_insights_aggregate_execution_time_us_total
+      - alloydb_omni_database_postgresql_insights_aggregate_io_time_us_total
+      - alloydb_omni_database_postgresql_insights_aggregate_lock_time_us_total
+      - alloydb_omni_database_postgresql_insights_aggregate_row_count_total
+      - alloydb_omni_database_postgresql_insights_aggregate_shared_blk_access_count_total
+      - alloydb_omni_database_postgresql_insights_perquery_execution_time_us_total
+      - alloydb_omni_database_postgresql_insights_perquery_io_time_us_total
+      - alloydb_omni_database_postgresql_insights_perquery_lock_time_us_total
+      - alloydb_omni_database_postgresql_insights_perquery_row_count_total
+      - alloydb_omni_database_postgresql_insights_perquery_shared_blk_access_count_total
+      - alloydb_omni_database_postgresql_insights_pertag_execution_time_us_total
+      - alloydb_omni_database_postgresql_insights_pertag_io_time_us_total
+      - alloydb_omni_database_postgresql_insights_pertag_lock_time_us_total
+      - alloydb_omni_database_postgresql_insights_pertag_row_count_total
+      - alloydb_omni_database_postgresql_insights_pertag_shared_blk_access_count_total
+      - alloydb_omni_database_postgresql_new_connections_for_top_databases_count_total
+      - alloydb_omni_database_postgresql_rolledback_transactions_for_top_databases_count_total
+      - alloydb_omni_database_postgresql_statements_executed_count_total
+      - alloydb_omni_database_postgresql_temp_bytes_written_for_top_databases_count_total
+      - alloydb_omni_database_postgresql_temp_files_written_for_top_databases_count_total
+      - alloydb_omni_database_postgresql_tuples_deleted_for_top_databases_count_total
+      - alloydb_omni_database_postgresql_tuples_fetched_for_top_databases_count_total
+      - alloydb_omni_database_postgresql_tuples_inserted_for_top_databases_count_total
+      - alloydb_omni_database_postgresql_tuples_returned_for_top_databases_count_total
+      - alloydb_omni_database_postgresql_tuples_updated_for_top_databases_count_total
+      - alloydb_omni_instance_postgresql_blks_hit_count_total
+      - alloydb_omni_instance_postgresql_blks_read_count_total
+      - alloydb_omni_instance_postgresql_committed_transactions_count_total
+      - alloydb_omni_instance_postgresql_deadlock_count_total
+      - alloydb_omni_instance_postgresql_new_connections_count_total
+      - alloydb_omni_instance_postgresql_rolledback_transactions_count_total
+      - alloydb_omni_instance_postgresql_temp_bytes_written_count_total
+      - alloydb_omni_instance_postgresql_temp_files_written_count_total
+      - alloydb_omni_instance_postgresql_tuples_deleted_count_total
+      - alloydb_omni_instance_postgresql_tuples_fetched_count_total
+      - alloydb_omni_instance_postgresql_tuples_inserted_count_total
+      - alloydb_omni_instance_postgresql_tuples_returned_count_total
+      - alloydb_omni_instance_postgresql_tuples_updated_count_total
+      - alloydb_omni_instance_postgresql_wait_count_total
+      - alloydb_omni_instance_postgresql_wait_time_us_total
+      - alloydb_omni_node_cpu_usage_second_total
+
+  # Compute per-node CPU utilization ratio (0..1) BEFORE batch/groupbyattrs
+  # so each node divides its own cpu_usage rate by its own cpu_mcpu limit.
+  metricsgeneration/cpu_per_node:
+    rules:
+      - name: alloydb_omni_node_cpu_utilization_ratio
+        type: calculate
+        metric1: alloydb_omni_node_cpu_usage_second_total
+        metric2: alloydb_omni_node_cpu_mcpu
+        operation: divide
+
+  # Scale (cores/s) / mcpu by 1000 to produce a 0..1 utilization ratio.
+  transform/scale_cpu_util:
+    metric_statements:
+      - context: datapoint
+        statements:
+          - set(value_double, value_double * 1000.0) where metric.name == "alloydb_omni_node_cpu_utilization_ratio"
+
+  # Normalize per-pod/per-host scrape resource attributes into a shared resource
+  # while preserving datapoint labels (dbnamespace, dbcluster, dbinstance, dbnode)
+  # so per-dbinstance aggregations merge cleanly across all nodes.
+  resource/normalize_metrics:
+    attributes:
+      - key: service.instance.id
+        action: delete
+      - key: net.host.name
+        action: delete
+      - key: net.host.port
+        action: delete
+      - key: server.address
+        action: delete
+      - key: server.port
+        action: delete
+      - key: http.scheme
+        action: delete
+      - key: url.scheme
+        action: delete
+      - key: service.name
+        value: alloydb-omni
+        action: upsert
+
+  # Cap raw batch item counts to help keep gRPC OTLP exports below the default 4 MiB limit
+  # on multi-node or multi-cluster gateways (raw metrics do not need 60s alignment).
+  batch/raw:
+    send_batch_size: 2048
+    send_batch_max_size: 4096
+    timeout: 10s
+
+  # Split aggregated output into smaller export batches after cross-node aggregation finishes.
+  batch/agg_export:
+    send_batch_size: 2048
+    send_batch_max_size: 4096
+    timeout: 1s
+
+  # Keep batch/metrics.timeout and TruncateTime aligned with the 60s monitor refresh cadence.
+  batch/metrics:
+    send_batch_size: 100000
+    timeout: 60s
+
+  groupbyattrs/metrics:
+    keys: []
+
+  transform/align_metrics:
+    metric_statements:
+      - context: datapoint
+        statements:
+          - set(time, TruncateTime(Now(), Duration("60s")))
+          - set(start_time_unix_nano, 0) where start_time_unix_nano > 0
+
+  # 61 per-dbinstance rules (15 Gauges + 44 Counter Rates + 2 CPU Utilization Ratios)
+  # plus 2 internal Chill Cache rate helpers for hit-ratio calculation.
+  metricstransform:
+    transforms:
+      - include: alloydb_omni_node_cpu_mcpu
+        action: insert
+        new_name: alloydb_omni_node_cpu_vcpus_per_dbinstance_min
+        operations:
+          - action: aggregate_labels
+            label_set: [dbnamespace, dbcluster, dbcluster_type, dbinstance, dbinstance_type]
+            aggregation_type: min
+      - include: alloydb_omni_memory_available_byte
+        action: insert
+        new_name: alloydb_omni_memory_available_byte_per_dbinstance_min
+        operations:
+          - action: aggregate_labels
+            label_set: [dbnamespace, dbcluster, dbcluster_type, dbinstance, dbinstance_type]
+            aggregation_type: min
+      - include: alloydb_omni_database_postgresql_up
+        action: insert
+        new_name: alloydb_omni_database_postgresql_up_per_dbinstance_sum
+        operations:
+          - action: aggregate_labels
+            label_set: [dbnamespace, dbcluster, dbcluster_type, dbinstance, dbinstance_type]
+            aggregation_type: sum
+      - include: alloydb_omni_database_postgresql_max_connections
+        action: insert
+        new_name: alloydb_omni_database_postgresql_max_connections_per_dbinstance_max
+        operations:
+          - action: aggregate_labels
+            label_set: [dbnamespace, dbcluster, dbcluster_type, dbinstance, dbinstance_type]
+            aggregation_type: max
+      - include: alloydb_omni_database_postgresql_backends
+        action: insert
+        new_name: alloydb_omni_database_postgresql_backends_per_dbinstance_sum
+        operations:
+          - action: aggregate_labels
+            label_set: [dbnamespace, dbcluster, dbcluster_type, dbinstance, dbinstance_type]
+            aggregation_type: sum
+      - include: alloydb_omni_database_postgresql_backends
+        action: insert
+        new_name: alloydb_omni_database_postgresql_backends_per_dbinstance_mean
+        operations:
+          - action: aggregate_labels
+            label_set: [dbnamespace, dbcluster, dbcluster_type, dbinstance, dbinstance_type]
+            aggregation_type: mean
+      - include: alloydb_omni_database_postgresql_backends_for_top_databases
+        action: insert
+        new_name: alloydb_omni_database_postgresql_backends_for_top_databases_per_dbinstance_sum
+        operations:
+          - action: aggregate_labels
+            label_set: [dbnamespace, dbcluster, dbcluster_type, dbinstance, dbinstance_type, database]
+            aggregation_type: sum
+      - include: alloydb_omni_instance_postgresql_backends_by_state
+        action: insert
+        new_name: alloydb_omni_instance_postgresql_backends_by_state_per_dbinstance_sum
+        operations:
+          - action: aggregate_labels
+            label_set: [dbnamespace, dbcluster, dbcluster_type, dbinstance, dbinstance_type, state]
+            aggregation_type: sum
+      - include: alloydb_omni_instance_postgresql_backends_for_top_applications
+        action: insert
+        new_name: alloydb_omni_instance_postgresql_backends_for_top_applications_per_dbinstance_sum
+        operations:
+          - action: aggregate_labels
+            label_set: [dbnamespace, dbcluster, dbcluster_type, dbinstance, dbinstance_type, application_name]
+            aggregation_type: sum
+      - include: alloydb_omni_database_postgresql_tuples
+        action: insert
+        new_name: alloydb_omni_database_postgresql_tuples_per_dbinstance_max
+        operations:
+          - action: aggregate_labels
+            label_set: [dbnamespace, dbcluster, dbcluster_type, dbinstance, dbinstance_type, database, state]
+            aggregation_type: max
+      - include: alloydb_omni_database_postgresql_vacuum_oldest_transaction_age
+        action: insert
+        new_name: alloydb_omni_database_postgresql_vacuum_oldest_transaction_age_per_dbinstance_max
+        operations:
+          - action: aggregate_labels
+            label_set: [dbnamespace, dbcluster, dbcluster_type, dbinstance, dbinstance_type, type]
+            aggregation_type: max
+      - include: alloydb_omni_database_postgresql_vacuum_transaction_id_utilization_percentage
+        action: insert
+        new_name: alloydb_omni_database_postgresql_vacuum_transaction_id_utilization_percentage_per_dbinstance_max
+        operations:
+          - action: aggregate_labels
+            label_set: [dbnamespace, dbcluster, dbcluster_type, dbinstance, dbinstance_type]
+            aggregation_type: max
+      - include: alloydb_omni_instance_postgresql_replication_flush_lag_ms
+        action: insert
+        new_name: alloydb_omni_instance_postgresql_replication_flush_lag_ms_per_dbinstance_max
+        operations:
+          - action: aggregate_labels
+            label_set: [dbnamespace, dbcluster, dbcluster_type, dbinstance, dbinstance_type, application_name, client_addr]
+            aggregation_type: max
+      - include: alloydb_omni_instance_postgresql_replication_replay_lag_ms
+        action: insert
+        new_name: alloydb_omni_instance_postgresql_replication_replay_lag_ms_per_dbinstance_max
+        operations:
+          - action: aggregate_labels
+            label_set: [dbnamespace, dbcluster, dbcluster_type, dbinstance, dbinstance_type, application_name, client_addr]
+            aggregation_type: max
+      - include: alloydb_omni_instance_postgresql_replication_state
+        action: insert
+        new_name: alloydb_omni_instance_postgresql_replication_state_per_dbinstance_sum
+        operations:
+          - action: aggregate_labels
+            label_set: [dbnamespace, dbcluster, dbcluster_type, dbinstance, dbinstance_type, application_name, client_addr, state]
+            aggregation_type: sum
+      - include: alloydb_omni_instance_postgresql_new_connections_count_total
+        action: insert
+        new_name: alloydb_omni_instance_postgresql_new_connections_count_rate_per_dbinstance_sum
+        operations:
+          - action: aggregate_labels
+            label_set: [dbnamespace, dbcluster, dbcluster_type, dbinstance, dbinstance_type]
+            aggregation_type: sum
+      - include: alloydb_omni_database_postgresql_new_connections_for_top_databases_count_total
+        action: insert
+        new_name: alloydb_omni_database_postgresql_new_connections_for_top_databases_count_rate_per_dbinstance_sum
+        operations:
+          - action: aggregate_labels
+            label_set: [dbnamespace, dbcluster, dbcluster_type, dbinstance, dbinstance_type, database]
+            aggregation_type: sum
+      - include: alloydb_omni_instance_postgresql_committed_transactions_count_total
+        action: insert
+        new_name: alloydb_omni_instance_postgresql_committed_transactions_count_rate_per_dbinstance_sum
+        operations:
+          - action: aggregate_labels
+            label_set: [dbnamespace, dbcluster, dbcluster_type, dbinstance, dbinstance_type]
+            aggregation_type: sum
+      - include: alloydb_omni_database_postgresql_committed_transactions_for_top_databases_count_total
+        action: insert
+        new_name: alloydb_omni_database_postgresql_committed_transactions_for_top_databases_count_rate_per_dbinstance_sum
+        operations:
+          - action: aggregate_labels
+            label_set: [dbnamespace, dbcluster, dbcluster_type, dbinstance, dbinstance_type, database]
+            aggregation_type: sum
+      - include: alloydb_omni_instance_postgresql_rolledback_transactions_count_total
+        action: insert
+        new_name: alloydb_omni_instance_postgresql_rolledback_transactions_count_rate_per_dbinstance_sum
+        operations:
+          - action: aggregate_labels
+            label_set: [dbnamespace, dbcluster, dbcluster_type, dbinstance, dbinstance_type]
+            aggregation_type: sum
+      - include: alloydb_omni_database_postgresql_rolledback_transactions_for_top_databases_count_total
+        action: insert
+        new_name: alloydb_omni_database_postgresql_rolledback_transactions_for_top_databases_count_rate_per_dbinstance_sum
+        operations:
+          - action: aggregate_labels
+            label_set: [dbnamespace, dbcluster, dbcluster_type, dbinstance, dbinstance_type, database]
+            aggregation_type: sum
+      - include: alloydb_omni_database_postgresql_statements_executed_count_total
+        action: insert
+        new_name: alloydb_omni_database_postgresql_statements_executed_count_rate_per_dbinstance_sum
+        operations:
+          - action: aggregate_labels
+            label_set: [dbnamespace, dbcluster, dbcluster_type, dbinstance, dbinstance_type, database, operation_type]
+            aggregation_type: sum
+      - include: alloydb_omni_instance_postgresql_deadlock_count_total
+        action: insert
+        new_name: alloydb_omni_instance_postgresql_deadlock_count_rate_per_dbinstance_sum
+        operations:
+          - action: aggregate_labels
+            label_set: [dbnamespace, dbcluster, dbcluster_type, dbinstance, dbinstance_type]
+            aggregation_type: sum
+      - include: alloydb_omni_database_postgresql_deadlock_for_top_databases_count_total
+        action: insert
+        new_name: alloydb_omni_database_postgresql_deadlock_for_top_databases_count_rate_per_dbinstance_sum
+        operations:
+          - action: aggregate_labels
+            label_set: [dbnamespace, dbcluster, dbcluster_type, dbinstance, dbinstance_type, database]
+            aggregation_type: sum
+      - include: alloydb_omni_instance_postgresql_tuples_returned_count_total
+        action: insert
+        new_name: alloydb_omni_instance_postgresql_tuples_returned_count_rate_per_dbinstance_sum
+        operations:
+          - action: aggregate_labels
+            label_set: [dbnamespace, dbcluster, dbcluster_type, dbinstance, dbinstance_type]
+            aggregation_type: sum
+      - include: alloydb_omni_database_postgresql_tuples_returned_for_top_databases_count_total
+        action: insert
+        new_name: alloydb_omni_database_postgresql_tuples_returned_for_top_databases_count_rate_per_dbinstance_sum
+        operations:
+          - action: aggregate_labels
+            label_set: [dbnamespace, dbcluster, dbcluster_type, dbinstance, dbinstance_type, database]
+            aggregation_type: sum
+      - include: alloydb_omni_instance_postgresql_tuples_fetched_count_total
+        action: insert
+        new_name: alloydb_omni_instance_postgresql_tuples_fetched_count_rate_per_dbinstance_sum
+        operations:
+          - action: aggregate_labels
+            label_set: [dbnamespace, dbcluster, dbcluster_type, dbinstance, dbinstance_type]
+            aggregation_type: sum
+      - include: alloydb_omni_database_postgresql_tuples_fetched_for_top_databases_count_total
+        action: insert
+        new_name: alloydb_omni_database_postgresql_tuples_fetched_for_top_databases_count_rate_per_dbinstance_sum
+        operations:
+          - action: aggregate_labels
+            label_set: [dbnamespace, dbcluster, dbcluster_type, dbinstance, dbinstance_type, database]
+            aggregation_type: sum
+      - include: alloydb_omni_instance_postgresql_tuples_inserted_count_total
+        action: insert
+        new_name: alloydb_omni_instance_postgresql_tuples_inserted_count_rate_per_dbinstance_sum
+        operations:
+          - action: aggregate_labels
+            label_set: [dbnamespace, dbcluster, dbcluster_type, dbinstance, dbinstance_type]
+            aggregation_type: sum
+      - include: alloydb_omni_database_postgresql_tuples_inserted_for_top_databases_count_total
+        action: insert
+        new_name: alloydb_omni_database_postgresql_tuples_inserted_for_top_databases_count_rate_per_dbinstance_sum
+        operations:
+          - action: aggregate_labels
+            label_set: [dbnamespace, dbcluster, dbcluster_type, dbinstance, dbinstance_type, database]
+            aggregation_type: sum
+      - include: alloydb_omni_instance_postgresql_tuples_updated_count_total
+        action: insert
+        new_name: alloydb_omni_instance_postgresql_tuples_updated_count_rate_per_dbinstance_sum
+        operations:
+          - action: aggregate_labels
+            label_set: [dbnamespace, dbcluster, dbcluster_type, dbinstance, dbinstance_type]
+            aggregation_type: sum
+      - include: alloydb_omni_database_postgresql_tuples_updated_for_top_databases_count_total
+        action: insert
+        new_name: alloydb_omni_database_postgresql_tuples_updated_for_top_databases_count_rate_per_dbinstance_sum
+        operations:
+          - action: aggregate_labels
+            label_set: [dbnamespace, dbcluster, dbcluster_type, dbinstance, dbinstance_type, database]
+            aggregation_type: sum
+      - include: alloydb_omni_instance_postgresql_tuples_deleted_count_total
+        action: insert
+        new_name: alloydb_omni_instance_postgresql_tuples_deleted_count_rate_per_dbinstance_sum
+        operations:
+          - action: aggregate_labels
+            label_set: [dbnamespace, dbcluster, dbcluster_type, dbinstance, dbinstance_type]
+            aggregation_type: sum
+      - include: alloydb_omni_database_postgresql_tuples_deleted_for_top_databases_count_total
+        action: insert
+        new_name: alloydb_omni_database_postgresql_tuples_deleted_for_top_databases_count_rate_per_dbinstance_sum
+        operations:
+          - action: aggregate_labels
+            label_set: [dbnamespace, dbcluster, dbcluster_type, dbinstance, dbinstance_type, database]
+            aggregation_type: sum
+      - include: alloydb_omni_instance_postgresql_blks_read_count_total
+        action: insert
+        new_name: alloydb_omni_instance_postgresql_blks_read_count_rate_per_dbinstance_sum
+        operations:
+          - action: aggregate_labels
+            label_set: [dbnamespace, dbcluster, dbcluster_type, dbinstance, dbinstance_type]
+            aggregation_type: sum
+      - include: alloydb_omni_database_postgresql_blks_read_for_top_databases_count_total
+        action: insert
+        new_name: alloydb_omni_database_postgresql_blks_read_for_top_databases_count_rate_per_dbinstance_sum
+        operations:
+          - action: aggregate_labels
+            label_set: [dbnamespace, dbcluster, dbcluster_type, dbinstance, dbinstance_type, database]
+            aggregation_type: sum
+      - include: alloydb_omni_instance_postgresql_blks_hit_count_total
+        action: insert
+        new_name: alloydb_omni_instance_postgresql_blks_hit_count_rate_per_dbinstance_sum
+        operations:
+          - action: aggregate_labels
+            label_set: [dbnamespace, dbcluster, dbcluster_type, dbinstance, dbinstance_type]
+            aggregation_type: sum
+      - include: alloydb_omni_database_postgresql_blks_hit_for_top_databases_count_total
+        action: insert
+        new_name: alloydb_omni_database_postgresql_blks_hit_for_top_databases_count_rate_per_dbinstance_sum
+        operations:
+          - action: aggregate_labels
+            label_set: [dbnamespace, dbcluster, dbcluster_type, dbinstance, dbinstance_type, database]
+            aggregation_type: sum
+      - include: alloydb_omni_database_postgresql_chill_cache_get_entry_calls_total
+        action: insert
+        new_name: alloydb_omni_database_postgresql_chill_cache_get_entry_calls_all_rate_tmp
+        operations:
+          - action: aggregate_labels
+            label_set: [dbnamespace, dbcluster, dbcluster_type, dbinstance, dbinstance_type]
+            aggregation_type: sum
+      - include: alloydb_omni_instance_postgresql_temp_bytes_written_count_total
+        action: insert
+        new_name: alloydb_omni_instance_postgresql_temp_bytes_written_count_rate_per_dbinstance_sum
+        operations:
+          - action: aggregate_labels
+            label_set: [dbnamespace, dbcluster, dbcluster_type, dbinstance, dbinstance_type]
+            aggregation_type: sum
+      - include: alloydb_omni_database_postgresql_temp_bytes_written_for_top_databases_count_total
+        action: insert
+        new_name: alloydb_omni_database_postgresql_temp_bytes_written_for_top_databases_count_rate_per_dbinstance_sum
+        operations:
+          - action: aggregate_labels
+            label_set: [dbnamespace, dbcluster, dbcluster_type, dbinstance, dbinstance_type, database]
+            aggregation_type: sum
+      - include: alloydb_omni_instance_postgresql_temp_files_written_count_total
+        action: insert
+        new_name: alloydb_omni_instance_postgresql_temp_files_written_count_rate_per_dbinstance_sum
+        operations:
+          - action: aggregate_labels
+            label_set: [dbnamespace, dbcluster, dbcluster_type, dbinstance, dbinstance_type]
+            aggregation_type: sum
+      - include: alloydb_omni_database_postgresql_temp_files_written_for_top_databases_count_total
+        action: insert
+        new_name: alloydb_omni_database_postgresql_temp_files_written_for_top_databases_count_rate_per_dbinstance_sum
+        operations:
+          - action: aggregate_labels
+            label_set: [dbnamespace, dbcluster, dbcluster_type, dbinstance, dbinstance_type, database]
+            aggregation_type: sum
+      - include: alloydb_omni_instance_postgresql_wait_count_total
+        action: insert
+        new_name: alloydb_omni_instance_postgresql_wait_count_rate_per_dbinstance_sum
+        operations:
+          - action: aggregate_labels
+            label_set: [dbnamespace, dbcluster, dbcluster_type, dbinstance, dbinstance_type, externally_visible, wait_event_name, wait_event_type]
+            aggregation_type: sum
+      - include: alloydb_omni_instance_postgresql_wait_time_us_total
+        action: insert
+        new_name: alloydb_omni_instance_postgresql_wait_time_us_rate_per_dbinstance_sum
+        operations:
+          - action: aggregate_labels
+            label_set: [dbnamespace, dbcluster, dbcluster_type, dbinstance, dbinstance_type, externally_visible, wait_event_name, wait_event_type]
+            aggregation_type: sum
+      - include: alloydb_omni_database_postgresql_insights_aggregate_execution_time_us_total
+        action: insert
+        new_name: alloydb_omni_database_postgresql_insights_aggregate_execution_time_us_rate_per_dbinstance_sum
+        operations:
+          - action: aggregate_labels
+            label_set: [dbnamespace, dbcluster, dbcluster_type, dbinstance, dbinstance_type, client_addr, database, user]
+            aggregation_type: sum
+      - include: alloydb_omni_database_postgresql_insights_aggregate_io_time_us_total
+        action: insert
+        new_name: alloydb_omni_database_postgresql_insights_aggregate_io_time_us_rate_per_dbinstance_sum
+        operations:
+          - action: aggregate_labels
+            label_set: [dbnamespace, dbcluster, dbcluster_type, dbinstance, dbinstance_type, client_addr, database, io_type, user]
+            aggregation_type: sum
+      - include: alloydb_omni_database_postgresql_insights_aggregate_lock_time_us_total
+        action: insert
+        new_name: alloydb_omni_database_postgresql_insights_aggregate_lock_time_us_rate_per_dbinstance_sum
+        operations:
+          - action: aggregate_labels
+            label_set: [dbnamespace, dbcluster, dbcluster_type, dbinstance, dbinstance_type, client_addr, database, lock_type, user]
+            aggregation_type: sum
+      - include: alloydb_omni_database_postgresql_insights_aggregate_row_count_total
+        action: insert
+        new_name: alloydb_omni_database_postgresql_insights_aggregate_row_count_rate_per_dbinstance_sum
+        operations:
+          - action: aggregate_labels
+            label_set: [dbnamespace, dbcluster, dbcluster_type, dbinstance, dbinstance_type, client_addr, database, user]
+            aggregation_type: sum
+      - include: alloydb_omni_database_postgresql_insights_aggregate_shared_blk_access_count_total
+        action: insert
+        new_name: alloydb_omni_database_postgresql_insights_aggregate_shared_blk_access_count_rate_per_dbinstance_sum
+        operations:
+          - action: aggregate_labels
+            label_set: [dbnamespace, dbcluster, dbcluster_type, dbinstance, dbinstance_type, access_type, client_addr, database, user]
+            aggregation_type: sum
+      - include: alloydb_omni_database_postgresql_insights_perquery_execution_time_us_total
+        action: insert
+        new_name: alloydb_omni_database_postgresql_insights_perquery_execution_time_us_rate_per_dbinstance_sum
+        operations:
+          - action: aggregate_labels
+            label_set: [dbnamespace, dbcluster, dbcluster_type, dbinstance, dbinstance_type, client_addr, database, query_hash, querystring, user]
+            aggregation_type: sum
+      - include: alloydb_omni_database_postgresql_insights_perquery_io_time_us_total
+        action: insert
+        new_name: alloydb_omni_database_postgresql_insights_perquery_io_time_us_rate_per_dbinstance_sum
+        operations:
+          - action: aggregate_labels
+            label_set: [dbnamespace, dbcluster, dbcluster_type, dbinstance, dbinstance_type, client_addr, database, io_type, query_hash, querystring, user]
+            aggregation_type: sum
+      - include: alloydb_omni_database_postgresql_insights_perquery_lock_time_us_total
+        action: insert
+        new_name: alloydb_omni_database_postgresql_insights_perquery_lock_time_us_rate_per_dbinstance_sum
+        operations:
+          - action: aggregate_labels
+            label_set: [dbnamespace, dbcluster, dbcluster_type, dbinstance, dbinstance_type, client_addr, database, lock_type, query_hash, querystring, user]
+            aggregation_type: sum
+      - include: alloydb_omni_database_postgresql_insights_perquery_row_count_total
+        action: insert
+        new_name: alloydb_omni_database_postgresql_insights_perquery_row_count_rate_per_dbinstance_sum
+        operations:
+          - action: aggregate_labels
+            label_set: [dbnamespace, dbcluster, dbcluster_type, dbinstance, dbinstance_type, client_addr, database, query_hash, querystring, user]
+            aggregation_type: sum
+      - include: alloydb_omni_database_postgresql_insights_perquery_shared_blk_access_count_total
+        action: insert
+        new_name: alloydb_omni_database_postgresql_insights_perquery_shared_blk_access_count_rate_per_dbinstance_sum
+        operations:
+          - action: aggregate_labels
+            label_set: [dbnamespace, dbcluster, dbcluster_type, dbinstance, dbinstance_type, access_type, client_addr, database, query_hash, querystring, user]
+            aggregation_type: sum
+      - include: alloydb_omni_database_postgresql_insights_pertag_execution_time_us_total
+        action: insert
+        new_name: alloydb_omni_database_postgresql_insights_pertag_execution_time_us_rate_per_dbinstance_sum
+        operations:
+          - action: aggregate_labels
+            label_set: [dbnamespace, dbcluster, dbcluster_type, dbinstance, dbinstance_type, action, application, client_addr, controller, database, db_driver, framework, route, tag_hash, user]
+            aggregation_type: sum
+      - include: alloydb_omni_database_postgresql_insights_pertag_io_time_us_total
+        action: insert
+        new_name: alloydb_omni_database_postgresql_insights_pertag_io_time_us_rate_per_dbinstance_sum
+        operations:
+          - action: aggregate_labels
+            label_set: [dbnamespace, dbcluster, dbcluster_type, dbinstance, dbinstance_type, action, application, client_addr, controller, database, db_driver, framework, io_type, route, tag_hash, user]
+            aggregation_type: sum
+      - include: alloydb_omni_database_postgresql_insights_pertag_lock_time_us_total
+        action: insert
+        new_name: alloydb_omni_database_postgresql_insights_pertag_lock_time_us_rate_per_dbinstance_sum
+        operations:
+          - action: aggregate_labels
+            label_set: [dbnamespace, dbcluster, dbcluster_type, dbinstance, dbinstance_type, action, application, client_addr, controller, database, db_driver, framework, lock_type, route, tag_hash, user]
+            aggregation_type: sum
+      - include: alloydb_omni_database_postgresql_insights_pertag_row_count_total
+        action: insert
+        new_name: alloydb_omni_database_postgresql_insights_pertag_row_count_rate_per_dbinstance_sum
+        operations:
+          - action: aggregate_labels
+            label_set: [dbnamespace, dbcluster, dbcluster_type, dbinstance, dbinstance_type, action, application, client_addr, controller, database, db_driver, framework, route, tag_hash, user]
+            aggregation_type: sum
+      - include: alloydb_omni_database_postgresql_insights_pertag_shared_blk_access_count_total
+        action: insert
+        new_name: alloydb_omni_database_postgresql_insights_pertag_shared_blk_access_count_rate_per_dbinstance_sum
+        operations:
+          - action: aggregate_labels
+            label_set: [dbnamespace, dbcluster, dbcluster_type, dbinstance, dbinstance_type, access_type, action, application, client_addr, controller, database, db_driver, framework, route, tag_hash, user]
+            aggregation_type: sum
+      - include: alloydb_omni_node_cpu_utilization_ratio
+        action: insert
+        new_name: alloydb_omni_node_cpu_utilization_ratio_per_dbinstance_mean
+        operations:
+          - action: aggregate_labels
+            label_set: [dbnamespace, dbcluster, dbcluster_type, dbinstance, dbinstance_type]
+            aggregation_type: mean
+      - include: alloydb_omni_node_cpu_utilization_ratio
+        action: insert
+        new_name: alloydb_omni_node_cpu_utilization_ratio_per_dbinstance_max
+        operations:
+          - action: aggregate_labels
+            label_set: [dbnamespace, dbcluster, dbcluster_type, dbinstance, dbinstance_type]
+            aggregation_type: max
+      - include: alloydb_omni_database_postgresql_chill_cache_num_hits_total
+        action: insert
+        new_name: alloydb_omni_database_postgresql_chill_cache_num_hits_all_rate_tmp
+        operations:
+          - action: aggregate_labels
+            label_set: [dbnamespace, dbcluster, dbcluster_type, dbinstance, dbinstance_type]
+            aggregation_type: sum
+
+  # Isolate each dbinstance into its own ResourceMetrics before dividing Chill Cache
+  # hits by calls so primary and read-pool instances in the same cluster never mix.
+  groupbyattrs/per_dbinstance:
+    keys: [dbnamespace, dbcluster, dbcluster_type, dbinstance, dbinstance_type]
+
+  metricsgeneration/chill_cache:
+    rules:
+      - name: alloydb_omni_database_postgresql_chill_cache_hit_ratio_per_dbinstance
+        type: calculate
+        metric1: alloydb_omni_database_postgresql_chill_cache_num_hits_all_rate_tmp
+        metric2: alloydb_omni_database_postgresql_chill_cache_get_entry_calls_all_rate_tmp
+        operation: divide
+
+  # Restore the 5 dbinstance grouping keys onto datapoint attributes and convert vCPUs.
+  transform/restore_dbinstance_attrs:
+    metric_statements:
+      - context: datapoint
+        statements:
+          - set(attributes["dbnamespace"], resource.attributes["dbnamespace"]) where resource.attributes["dbnamespace"] != nil
+          - set(attributes["dbcluster"], resource.attributes["dbcluster"]) where resource.attributes["dbcluster"] != nil
+          - set(attributes["dbcluster_type"], resource.attributes["dbcluster_type"]) where resource.attributes["dbcluster_type"] != nil
+          - set(attributes["dbinstance"], resource.attributes["dbinstance"]) where resource.attributes["dbinstance"] != nil
+          - set(attributes["dbinstance_type"], resource.attributes["dbinstance_type"]) where resource.attributes["dbinstance_type"] != nil
+          - set(value_double, value_double / 1000.0) where metric.name == "alloydb_omni_node_cpu_vcpus_per_dbinstance_min"
+
+  # Drop unaggregated inputs and internal *_tmp helpers; emit only the 62 aggregated metrics.
+  filter/keep_agg_only:
+    error_mode: ignore
+    metrics:
+      metric:
+        - 'not IsMatch(name, ".*_per_dbinstance.*")'
+
+  # Shared log pipeline processors: group by cluster/node labels, set service.name,
+  # and preserve labels on both resource and log attributes for all backends.
+  groupbyattrs/logs:
+    keys:
+      - dbnamespace
+      - dbcluster
+      - dbinstance
+      - dbnode
+      - log_type
+
+  transform/preserve_log_labels:
+    log_statements:
+      - context: log
+        statements:
+          - set(resource.attributes["service.name"], "alloydb-omni")
+          - set(attributes["dbnamespace"], resource.attributes["dbnamespace"]) where resource.attributes["dbnamespace"] != nil
+          - set(attributes["dbcluster"], resource.attributes["dbcluster"]) where resource.attributes["dbcluster"] != nil
+          - set(attributes["dbinstance"], resource.attributes["dbinstance"]) where resource.attributes["dbinstance"] != nil
+          - set(attributes["dbnode"], resource.attributes["dbnode"]) where resource.attributes["dbnode"] != nil
+          - set(attributes["log_type"], resource.attributes["log_type"]) where resource.attributes["log_type"] != nil
+
+  batch/logs:
+    send_batch_size: 2048
+    send_batch_max_size: 4096
+    timeout: 2s
+
+# Shared raw, aggregation, and log pipeline wiring (merged with platform.yaml and exporter.yaml).
+service:
+  pipelines:
+    metrics/raw:
+      receivers: [forward]
+      processors: [resource/normalize_metrics, batch/raw]
+    metrics/agg:
+      receivers: [forward]
+      processors:
+        - filter/drop_no_value
+        - cumulativetodelta
+        - filter/drop_stale_delta
+        - deltatorate
+        - metricsgeneration/cpu_per_node
+        - transform/scale_cpu_util
+        - resource/normalize_metrics
+        - batch/metrics
+        - groupbyattrs/metrics
+        - transform/align_metrics
+        - metricstransform
+        - groupbyattrs/per_dbinstance
+        - metricsgeneration/chill_cache
+        - transform/restore_dbinstance_attrs
+        - filter/keep_agg_only
+        - batch/agg_export
+    logs:
+      receivers: [otlp]
+      processors: [memory_limiter, groupbyattrs/logs, transform/preserve_log_labels, batch/logs]
